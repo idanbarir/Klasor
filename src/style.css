@@ -152,3 +152,9 @@ window.klasor.csd{border-radius:12px;}
 .klasor .lrow{min-width:17em;}
 .pickbar{background:@k_bar;border-top:1px solid @k_line;padding:10px 14px 6px;}
 .picktitle{font-weight:600;padding:0 8px;}
+
+.klasor entry.password{background:@k_bg;color:@k_ink;border:1px solid @k_line;border-radius:8px;padding:7px 10px;box-shadow:none;outline:none;}
+.klasor entry.password:focus-within{outline:none;border-color:@k_acc;}
+.info .title{min-height:1.5em;}
+.klasor .field button.clear{padding:3px;min-height:0;min-width:0;border-radius:6px;color:@k_dim;}
+.klasor .tab glyph.own{color:@k_acc;}

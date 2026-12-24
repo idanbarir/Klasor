@@ -1,6 +1,6 @@
 //! Reading folders. Everything here runs on worker threads and only reads.
 
-use crate::format;
+use crate::{format, pack};
 use gtk::glib;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -24,7 +24,7 @@ pub struct Entry {
 }
 impl Entry {
     pub fn same(&self, o: &Entry) -> bool {
-        self.path == o.path && self.size == o.size && self.mtime == o.mtime && self.is_dir == o.is_dir && self.group == o.group
+        self.path == o.path && self.size == o.size && self.mtime == o.mtime && self.is_dir == o.is_dir && self.group == o.group && self.found_in == o.found_in
     }
     pub fn ext(&self) -> String {
         if self.is_dir { String::new() } else { format::ext(&self.name) }
@@ -40,7 +40,15 @@ impl Entry {
             self.mtime = m.mtime();
         }
     }
+    /// Something inside an archive; `file` is the archive.
+    fn packed(file: &Path, i: &pack::Item) -> Entry {
+        let name = i.path.file_name().map_or(String::new(), |s| s.to_string_lossy().into_owned());
+        Entry { key: glib::FilenameCollationKey::from(name.as_str()), name, path: file.join(&i.path), is_dir: i.what == pack::What::Dir, is_link: matches!(i.what, pack::What::Link(_)), size: i.size, mtime: i.mtime, found_in: None, group: None }
+    }
     pub fn new(path: PathBuf) -> Entry {
+        if let Some(i) = pack::recall(&path) {
+            return Entry { path, ..Entry::packed(Path::new(""), &i) };
+        }
         let name = path.file_name().map_or("/".into(), |s| s.to_string_lossy().into_owned());
         let is_link = path.is_symlink();
         let mut e = Entry { key: glib::FilenameCollationKey::from(name.as_str()), name, path, is_dir: false, is_link, size: 0, mtime: 0, found_in: None, group: None };
@@ -56,13 +64,24 @@ pub enum Loaded {
     Full(Vec<Entry>),
     Denied,
     Gone,
+    /// An archive that cannot be read.
+    Broken,
 }
 
 pub fn load(dir: &Path, stop: &AtomicBool, send: impl Fn(Loaded)) {
     let rd = match std::fs::read_dir(dir) {
         Ok(r) => r,
         Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return send(Loaded::Denied),
-        Err(_) => return send(Loaded::Gone),
+        Err(_) => {
+            return send(match pack::split(dir) {
+                Some((file, inner)) => match pack::list(&file, stop) {
+                    Ok(l) => Loaded::Full(once(l.iter().filter(|i| i.path.parent() == Some(&inner))).map(|i| Entry::packed(&file, i)).collect()),
+                    Err(crate::ops::Fault::Stopped) => return,
+                    Err(_) => Loaded::Broken,
+                },
+                None => Loaded::Gone,
+            })
+        }
     };
     let mut v = Vec::new();
     for d in rd.flatten() {
@@ -84,10 +103,29 @@ pub fn load(dir: &Path, stop: &AtomicBool, send: impl Fn(Loaded)) {
     send(Loaded::Full(v));
 }
 
+/// Of several items with one name, the last, as when they are unpacked.
+fn once<'a>(l: impl Iterator<Item = &'a pack::Item>) -> impl Iterator<Item = &'a pack::Item> {
+    let mut m = std::collections::BTreeMap::new();
+    l.for_each(|i| { m.insert(&i.path, i); });
+    m.into_values()
+}
+
 pub const MAX_FOUND: usize = 5000;
 /// Looks for names containing `q` under `dir`, sending results in batches.
 pub fn search(dir: &Path, q: &str, hidden: bool, stop: &AtomicBool, send: impl Fn(Vec<Entry>)) {
     let q = q.to_lowercase();
+    if let Some((file, inner)) = pack::split(dir) {
+        let Ok(l) = pack::list(&file, stop) else { return };
+        let hits = l.iter().filter(|i| i.path != inner && i.path.starts_with(&inner) && i.path.file_name().is_some_and(|n| {
+            let n = n.to_string_lossy();
+            (hidden || !n.starts_with('.')) && n.to_lowercase().contains(&q)
+        }));
+        return send(once(hits).take(MAX_FOUND).map(|i| {
+            let mut e = Entry::packed(&file, i);
+            e.found_in = e.path.parent().and_then(|p| p.file_name()).map(|s| s.to_string_lossy().into_owned());
+            e
+        }).collect());
+    }
     let (mut todo, mut batch, mut n, mut last) = (std::collections::VecDeque::from([dir.to_path_buf()]), vec![], 0, Instant::now());
     while let Some(d) = todo.pop_front() {
         let Ok(rd) = std::fs::read_dir(&d) else { continue };
@@ -161,10 +199,18 @@ pub fn sort(v: &mut [Entry], by: &str, desc: bool, dirs_first: bool) {
 }
 
 pub fn count(dir: &Path, hidden: bool) -> Option<usize> {
+    if let Some((file, inner)) = pack::split(dir) {
+        let l = pack::list(&file, &AtomicBool::new(false)).ok()?;
+        return Some(once(l.iter().filter(|i| i.path.parent() == Some(&inner))).filter(|i| hidden || !i.path.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'))).count());
+    }
     Some(std::fs::read_dir(dir).ok()?.flatten().filter(|f| hidden || !f.file_name().to_string_lossy().starts_with('.')).count())
 }
 /// Size and number of files below a folder; `None` when stopped.
 pub fn tree_size(dir: &Path, stop: &AtomicBool) -> Option<(u64, usize)> {
+    if let Some((file, inner)) = pack::split(dir) {
+        let l = pack::list(&file, stop).ok()?;
+        return Some(once(l.iter().filter(|i| i.what == pack::What::File && i.path.starts_with(&inner))).fold((0, 0), |(s, n), i| (s + i.size, n + 1)));
+    }
     let (mut todo, mut size, mut n) = (vec![dir.to_path_buf()], 0, 0);
     while let Some(d) = todo.pop() {
         for f in std::fs::read_dir(&d).into_iter().flatten().flatten() {

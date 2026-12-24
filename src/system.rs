@@ -41,6 +41,9 @@ pub fn title(p: &Path) -> String {
     p.file_name().map_or("/".into(), |s| crate::format::name(&s.to_string_lossy(), true, true))
 }
 pub fn icon_of(p: &Path) -> &'static str {
+    if p.file_name().is_some_and(|n| crate::pack::is_archive(&n.to_string_lossy())) && p.is_file() {
+        return "box";
+    }
     place_of(p).unwrap_or_else(|| mounts().iter().find(|m| m.path == p).map_or("folder", |m| m.icon))
 }
 pub fn side_path(s: &Side) -> Option<PathBuf> {

@@ -12,6 +12,7 @@
 //! * Every change is recorded as a `Step`, and undoing never destroys data:
 //!   what undo takes away goes to the trash.
 
+use crate::pack;
 use gtk::glib;
 use std::ffi::{CString, OsStr, OsString};
 use std::fs::{self, File, Metadata};
@@ -48,6 +49,14 @@ pub enum Fault {
     Special,
     Protected,
     NoSpace,
+    /// A password is needed, or the one given is wrong.
+    Password,
+    /// Locked in a way that cannot be opened here.
+    Locked,
+    /// Damaged, or of an unknown kind.
+    Archive(String),
+    /// A name that leads out of its archive.
+    Outside,
 }
 impl From<io::Error> for Fault {
     fn from(e: io::Error) -> Self {
@@ -65,7 +74,7 @@ pub struct Job<'a> {
     pub bytes: &'a dyn Fn(u64),
 }
 impl Job<'_> {
-    fn check(&self) -> Res<()> {
+    pub fn check(&self) -> Res<()> {
         if self.stop.load(Ordering::Relaxed) { Err(Fault::Stopped) } else { Ok(()) }
     }
 }
@@ -200,6 +209,23 @@ fn set_times(p: &Path, m: &Metadata) {
         let ts = [t(m.atime(), m.atime_nsec()), t(m.mtime(), m.mtime_nsec())];
         // SAFETY: valid string and a two-element array, as utimensat requires.
         unsafe { libc::utimensat(libc::AT_FDCWD, c.as_ptr(), ts.as_ptr(), libc::AT_SYMLINK_NOFOLLOW) };
+    }
+}
+fn set_mtime(p: &Path, t: i64) {
+    if let Ok(c) = cstr(p) {
+        let t = libc::timespec { tv_sec: t, tv_nsec: 0 };
+        // SAFETY: valid string and a two-element array, as utimensat requires.
+        unsafe { libc::utimensat(libc::AT_FDCWD, c.as_ptr(), [t, t].as_ptr(), libc::AT_SYMLINK_NOFOLLOW) };
+    }
+}
+/// Gives a private folder the permissions any new folder has here.
+fn open_up(p: &Path) {
+    let probe = temp_name(p);
+    if fs::create_dir(&probe).is_ok() {
+        if let Ok(m) = probe.metadata() {
+            let _ = fs::set_permissions(p, fs::Permissions::from_mode(m.mode() & 0o777));
+        }
+        let _ = fs::remove_dir(&probe);
     }
 }
 fn copy_inner(from: &Path, to: &Path, job: &Job, sync: bool) -> Res<()> {
@@ -413,6 +439,161 @@ impl Ops {
             let _ = fs::remove_file(i);
         }
         Ok(())
+    }
+
+    // ---- archives ----
+
+    /// Packs files into a new archive in `dir`.
+    pub fn pack(&self, files: &[PathBuf], dir: &Path, name: &str, kind: pack::Kind, pw: Option<&str>, job: &Job) -> Res<Step> {
+        self.allow_into(dir)?;
+        if !valid_name(name) {
+            return Err(io::Error::from(ErrorKind::InvalidInput).into());
+        }
+        let tmp = temp_name(dir);
+        let made = || -> Res<PathBuf> {
+            let f = fs::OpenOptions::new().write(true).read(true).create_new(true).open(&tmp)?;
+            pack::create(files, &f, kind, pw, job)?;
+            f.sync_all()?;
+            // "a.tar (2).gz" would no longer say what it is
+            let stem = name.strip_suffix(&format!(".{}", kind.ext())).unwrap_or(name);
+            for n in 1..10_000 {
+                let to = dir.join(if n == 1 { name.to_string() } else { format!("{stem} ({n}).{}", kind.ext()) });
+                match rename_new(&tmp, &to) {
+                    Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+                    r => return Ok(r.map(|_| to)?),
+                }
+            }
+            Err(io::Error::from(ErrorKind::AlreadyExists).into())
+        };
+        Ok(Step::Made { path: made().inspect_err(|_| self.drop_temp(&tmp))? })
+    }
+    /// Takes an archive apart in `dir`. Several things at its top get a folder
+    /// of their own, one thing does not. With `only`, those items alone, side
+    /// by side. Also returns the names that led outside and were left out.
+    pub fn unpack(&self, file: &Path, only: &[PathBuf], dir: &Path, pw: Option<&str>, job: &Job) -> Res<(Vec<Step>, Vec<String>)> {
+        self.allow_into(dir)?;
+        let tmp = temp_name(dir);
+        fs::DirBuilder::new().mode(0o700).create(&tmp)?;
+        let made = || -> Res<(Vec<Step>, Vec<String>)> {
+            let bad = self.pour(file, only, &tmp, pw, job)?;
+            let top: Vec<_> = fs::read_dir(&tmp)?.collect::<Result<_, _>>()?;
+            if top.is_empty() {
+                return Err(if bad.is_empty() { Fault::Archive(String::new()) } else { Fault::Outside });
+            }
+            if top.len() == 1 || !only.is_empty() {
+                let mut steps = vec![];
+                for t in top {
+                    let from = t.path();
+                    steps.push(Step::Made { path: placed(dir, &t.file_name(), t.file_type()?.is_dir(), |p| rename_new(&from, p))? });
+                }
+                self.drop_temp(&tmp);
+                return Ok((steps, bad));
+            }
+            let name = file.file_name().map(|n| pack::stem(&n.to_string_lossy()).to_string()).unwrap_or_default();
+            open_up(&tmp);
+            Ok((vec![Step::Made { path: placed(dir, OsStr::new(&name), true, |p| rename_new(&tmp, p))? }], bad))
+        };
+        made().inspect_err(|_| self.drop_temp(&tmp))
+    }
+    /// Writes the contents of an archive into the new, empty folder `to`.
+    fn pour(&self, file: &Path, only: &[PathBuf], to: &Path, pw: Option<&str>, job: &Job) -> Res<Vec<String>> {
+        // links come last, so that nothing is ever written through one
+        let (mut links, mut same, mut dirs) = (vec![], vec![], vec![]);
+        let mut since = 0u64;
+        // what was picked loses the folders it lay in
+        let place = |p: &Path| {
+            if only.is_empty() {
+                return Some(to.join(p));
+            }
+            let o = only.iter().find(|o| p.starts_with(o))?;
+            Some(to.join(p.strip_prefix(o.parent()?).ok()?))
+        };
+        let bad = pack::walk(file, true, pw, job, &mut |i, r| {
+            let Some(at) = place(&i.path) else { return Ok(true) };
+            if let Some(d) = at.parent() {
+                fs::create_dir_all(d)?;
+            }
+            match &i.what {
+                pack::What::Dir => {
+                    fs::create_dir_all(&at)?;
+                    dirs.push((at, i.mtime));
+                }
+                pack::What::Link(t) => links.push((at, t.clone(), i.mtime)),
+                pack::What::Same(p) => same.push((at, p.clone(), i.mtime)),
+                pack::What::Other => {}
+                pack::What::File => {
+                    // a name that comes twice: the later one counts
+                    if exists(&at) {
+                        self.wipe(&at)?;
+                    }
+                    let f = fs::OpenOptions::new().write(true).create_new(true).mode(if i.run { 0o777 } else { 0o666 }).open(&at)?;
+                    let mut b = vec![0u8; 1 << 18];
+                    loop {
+                        job.check()?;
+                        let n = r.read(&mut b)?;
+                        if n == 0 {
+                            break;
+                        }
+                        io::Write::write_all(&mut &f, &b[..n])?;
+                        // a small file can hold endless zeros: stop while the
+                        // drive still has room to work with
+                        since += n as u64;
+                        if since > 64 << 20 {
+                            since = 0;
+                            if free_space(to).is_some_and(|f| f < 300 << 20) {
+                                return Err(Fault::NoSpace);
+                            }
+                        }
+                    }
+                    set_mtime(&at, i.mtime);
+                }
+            }
+            Ok(true)
+        });
+        // a stop inside a read arrives as an interrupted one
+        let bad = match bad {
+            Err(Fault::Io(e)) if e.kind() == ErrorKind::Interrupted => return Err(Fault::Stopped),
+            r => r?,
+        };
+        for (at, p, t) in same {
+            if let Some(src) = place(&p).filter(|s| s.is_file() && !exists(&at)) {
+                fs::copy(src, &at)?;
+                set_mtime(&at, t);
+            }
+        }
+        for (at, t, time) in links {
+            if !exists(&at) {
+                std::os::unix::fs::symlink(t, &at)?;
+                set_mtime(&at, time);
+            }
+        }
+        for (at, t) in dirs.iter().rev() {
+            set_mtime(at, *t);
+        }
+        Ok(bad)
+    }
+    /// A copy to look at of things inside an archive, in Klasor's own cache.
+    pub fn glance(&self, file: &Path, only: &[PathBuf], cache: &Path, pw: Option<&str>, job: &Job) -> Res<Vec<PathBuf>> {
+        fs::DirBuilder::new().recursive(true).mode(0o700).create(cache)?;
+        let dir = temp_name(cache);
+        let dir = dir.with_file_name(format!("{}-{}", dir.file_name().unwrap().to_string_lossy().trim_start_matches(".klasor-part-"), glib::real_time()));
+        fs::DirBuilder::new().mode(0o700).create(&dir)?;
+        let (steps, _) = self.unpack(file, only, &dir, pw, job)?;
+        let v: Vec<PathBuf> = steps.into_iter().filter_map(|s| if let Step::Made { path } = s { Some(path) } else { None }).collect();
+        for p in v.iter().filter(|p| p.is_file()) {
+            // read-only, so that a program warns before changes that would be lost
+            let _ = fs::set_permissions(p, fs::Permissions::from_mode(0o400));
+        }
+        Ok(v)
+    }
+    /// Removes such copies after two days.
+    pub fn forget_glances(&self, cache: &Path) {
+        for d in fs::read_dir(cache).into_iter().flatten().flatten() {
+            let old = d.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e.as_secs() > 2 * 24 * 3600));
+            if old {
+                let _ = self.wipe(&d.path());
+            }
+        }
     }
 
     // ---- trash, following the freedesktop.org specification ----
@@ -814,5 +995,135 @@ mod tests {
         let n = free_name(&t.w(), OsStr::new(&long), false);
         assert!(n.file_name().unwrap().len() <= 255 && n.to_str().unwrap().ends_with(" (2).txt"));
         assert_eq!(decode(&encode(Path::new("/א %41/b"))), Path::new("/א %41/b"));
+    }
+
+    static NEVER: AtomicBool = AtomicBool::new(false);
+    const CALM: Job = Job { stop: &NEVER, bytes: &|_| {} };
+    #[test]
+    fn packing_and_unpacking() {
+        let t = T::new();
+        t.put("src/מכתב.txt", "שלום");
+        t.put("src/sub/run.sh", "#!/bin/sh");
+        fs::set_permissions(t.p("src/sub/run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+        t.dir("src/empty");
+        std::os::unix::fs::symlink("מכתב.txt", t.p("src/link")).unwrap();
+        fs::write(t.p("src/big"), vec![7u8; 3 << 20]).unwrap();
+        t.put("other.txt", "o");
+        for k in pack::Kind::ALL {
+            let out = t.dir(&format!("out-{}", k.ext()));
+            let name = format!("a.{}", k.ext());
+            let files = [t.p("src"), t.p("other.txt")];
+            let Step::Made { path } = t.o.pack(&files, &out, &name, k, None, &CALM).unwrap() else { panic!() };
+            assert_eq!(path, out.join(&name));
+            // a second one does not replace the first
+            let Step::Made { path: two } = t.o.pack(&files, &out, &name, k, None, &CALM).unwrap() else { panic!() };
+            assert_eq!(two, out.join(format!("a (2).{}", k.ext())));
+            let (s, bad) = t.o.unpack(&path, &[], &out, None, &CALM).unwrap();
+            assert_eq!((s, bad.len()), (vec![Step::Made { path: out.join("a") }], 0));
+            let (mut x, mut y) = (all(&out.join("a/src")), all(&t.p("src")));
+            // folder and link times are not kept by every kind
+            let strip = |m: &mut BTreeMap<PathBuf, String>| m.values_mut().for_each(|v| *v = v.split(" @").next().unwrap().to_string());
+            strip(&mut x);
+            strip(&mut y);
+            assert_eq!(x, y, "{}", k.ext());
+            assert_eq!(fs::read_to_string(out.join("a/other.txt")).unwrap(), "o");
+            // one item from the middle, without the folders around it
+            let one = t.dir(&format!("one-{}", k.ext()));
+            let (s, _) = t.o.unpack(&path, &["src/sub".into()], &one, None, &CALM).unwrap();
+            assert_eq!(s, vec![Step::Made { path: one.join("sub") }]);
+            assert_eq!(fs::read_dir(&one).unwrap().count(), 1);
+            assert_eq!(fs::read_to_string(one.join("sub/run.sh")).unwrap(), "#!/bin/sh");
+        }
+    }
+    #[test]
+    fn one_thing_needs_no_folder() {
+        let t = T::new();
+        let f = t.put("a.txt", "x");
+        let z = t.o.pack(&[f.clone()], &t.w(), "z.zip", pack::Kind::Zip, None, &CALM).unwrap();
+        let Step::Made { path } = z else { panic!() };
+        let (s, _) = t.o.unpack(&path, &[], &t.w(), None, &CALM).unwrap();
+        // beside the original, not over it
+        assert_eq!(s, vec![Step::Made { path: t.p("a (2).txt") }]);
+        assert_eq!(fs::read_dir(t.w()).unwrap().count(), 3);
+    }
+    #[test]
+    fn passwords() {
+        let t = T::new();
+        let f = t.put("a.txt", "secret");
+        let Step::Made { path } = t.o.pack(&[f], &t.w(), "z.zip", pack::Kind::Zip, Some("סוד1"), &CALM).unwrap() else { panic!() };
+        assert!(!fs::read(&path).unwrap().windows(6).any(|w| w == b"secret"));
+        let l = pack::list(&path, &AtomicBool::new(false)).unwrap();
+        assert!(l[0].locked);
+        let out = t.dir("out");
+        assert!(matches!(t.o.unpack(&path, &[], &out, None, &CALM), Err(Fault::Password)));
+        assert!(matches!(t.o.unpack(&path, &[], &out, Some("no"), &CALM), Err(Fault::Password)));
+        assert_eq!(fs::read_dir(&out).unwrap().count(), 0);
+        t.o.unpack(&path, &[], &out, Some("סוד1"), &CALM).unwrap();
+        assert_eq!(fs::read_to_string(out.join("a.txt")).unwrap(), "secret");
+    }
+    /// A tar file by hand, with whatever names an attacker likes.
+    fn tar(items: &[(&str, u8, &str, &str)]) -> Vec<u8> {
+        let mut o = vec![];
+        for (name, kind, link, body) in items {
+            let mut h = [0u8; 512];
+            h[..name.len()].copy_from_slice(name.as_bytes());
+            h[100..107].copy_from_slice(b"0000644");
+            h[108..115].copy_from_slice(b"0000000");
+            h[116..123].copy_from_slice(b"0000000");
+            h[124..135].copy_from_slice(format!("{:011o}", body.len()).as_bytes());
+            h[136..147].copy_from_slice(b"00000000000");
+            h[148..156].copy_from_slice(b"        ");
+            h[156] = *kind;
+            h[157..157 + link.len()].copy_from_slice(link.as_bytes());
+            h[257..265].copy_from_slice(b"ustar\x0000");
+            let sum: u32 = h.iter().map(|b| *b as u32).sum();
+            h[148..155].copy_from_slice(format!("{sum:06o}\0").as_bytes());
+            o.extend(h);
+            o.extend(body.as_bytes());
+            o.resize(o.len().div_ceil(512) * 512, 0);
+        }
+        o.resize(o.len() + 1024, 0);
+        o
+    }
+    #[test]
+    fn hostile_archives_stay_inside() {
+        let t = T::new();
+        let safe = t.put("safe.txt", "untouched");
+        let victim = t.dir("victim");
+        let f = t.p("x.tar");
+        fs::write(&f, tar(&[
+            ("../safe.txt", b'0', "", "gotcha"),
+            ("/abs.txt", b'0', "", "abs"),
+            // a link to a folder outside, then a file "in" it
+            ("door", b'2', victim.to_str().unwrap(), ""),
+            ("door/in.txt", b'0', "", "gotcha"),
+            ("ok.txt", b'0', "", "ok"),
+        ])).unwrap();
+        let out = t.dir("out");
+        let (s, bad) = t.o.unpack(&f, &[], &out, None, &CALM).unwrap();
+        assert_eq!((s, bad), (vec![Step::Made { path: out.join("x") }], vec!["../safe.txt".to_string()]));
+        assert_eq!(fs::read_to_string(safe).unwrap(), "untouched");
+        assert_eq!(fs::read_dir(&victim).unwrap().count(), 0);
+        assert_eq!(fs::read_to_string(out.join("x/ok.txt")).unwrap(), "ok");
+        assert_eq!(fs::read_to_string(out.join("x/abs.txt")).unwrap(), "abs");
+        assert!(out.join("x/door").symlink_metadata().unwrap().is_dir());
+    }
+    #[test]
+    fn broken_and_stopped_leave_nothing() {
+        let t = T::new();
+        fs::write(t.p("big"), (0..2_000_000u32).flat_map(|i| i.wrapping_mul(2654435761).to_le_bytes()).collect::<Vec<u8>>()).unwrap();
+        let Step::Made { path } = t.o.pack(&[t.p("big")], &t.w(), "z.zip", pack::Kind::Zip, None, &CALM).unwrap() else { panic!() };
+        let out = t.dir("out");
+        let stop = AtomicBool::new(false);
+        let job = Job { stop: &stop, bytes: &|n| if n > 0 { stop.store(true, Ordering::Relaxed) } };
+        assert!(matches!(t.o.unpack(&path, &[], &out, None, &job), Err(Fault::Stopped)));
+        assert!(matches!(t.o.pack(&[t.p("big")], &out, "b.7z", pack::Kind::SevenZ, None, &job), Err(Fault::Stopped)));
+        fs::write(t.p("bad.zip"), b"not an archive at all").unwrap();
+        assert!(matches!(t.o.unpack(&t.p("bad.zip"), &[], &out, None, &CALM), Err(Fault::Archive(_))));
+        let mut half = fs::read(&path).unwrap();
+        half.truncate(half.len() / 2);
+        fs::write(t.p("half.zip"), half).unwrap();
+        assert!(t.o.unpack(&t.p("half.zip"), &[], &out, None, &CALM).is_err());
+        assert_eq!(fs::read_dir(&out).unwrap().count(), 0);
     }
 }

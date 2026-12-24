@@ -48,7 +48,7 @@ Download `klasor_…_amd64.deb` from the [Releases](https://github.com/idanbarir
 ## Build from source
 
 ```bash
-sudo apt install build-essential pkg-config libgtk-4-dev
+sudo apt install build-essential pkg-config libgtk-4-dev libarchive-dev
 cargo run --release
 ```
 
@@ -76,6 +76,10 @@ Each language is one file in [`locales`](locales). Copy `en.json`, translate the
 ## License
 
 MIT
+
+## Archives
+
+ZIP, 7Z, RAR, TAR (gz, xz, zst, bz2), CAB and ISO files open like folders, read-only. Files in them open in their usual app, and can be extracted one by one or all together. New archives: ZIP (with an optional AES-256 password), 7Z, TAR.GZ, TAR.XZ and TAR.ZST. Nothing in an archive is ever written outside the folder it is extracted to. Needs `libarchive` (and `libarchive-dev` for building).
 
 ## In place of the system's file manager
 

@@ -9,7 +9,7 @@ use crate::system;
 use crate::ui::*;
 use crate::window::Win;
 use gtk::prelude::*;
-use crate::pick;
+use crate::{pack, pick};
 use gtk::{gdk, glib};
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
@@ -78,6 +78,11 @@ fn why(f: &Fault) -> String {
         Fault::Protected => "never",
         Fault::NoTrash => "no_trash",
         Fault::Stopped => "stopped",
+        Fault::Password => "f_password",
+        Fault::Locked => "f_locked",
+        Fault::Archive(m) if !m.is_empty() => return format!("{} ({})", tr("f_archive"), format::ltr(m)),
+        Fault::Archive(_) => "f_archive",
+        Fault::Outside => "f_outside",
         Fault::Io(e) => match e.kind() {
             PermissionDenied => "f_denied",
             NotFound => "f_gone",
@@ -183,6 +188,164 @@ fn run(
     });
 }
 
+/// Nothing changes inside an archive. Says so, if any of these are in one.
+fn sealed(w: &Rc<Win>, p: &[PathBuf]) -> bool {
+    let is = p.iter().any(|p| p.parent().is_some_and(|d| pack::split(d).is_some()));
+    if is {
+        w.toast(tr("ar_sealed"));
+    }
+    is
+}
+
+// ---- archives ----
+
+/// An archive, and which of its items are meant (none: all of them).
+type Part = (PathBuf, Vec<PathBuf>);
+/// Where files taken out only to be opened or copied lie for a while.
+pub fn glances() -> PathBuf {
+    glib::user_cache_dir().join("klasor/peek")
+}
+fn parts(p: &[PathBuf]) -> Vec<Part> {
+    let mut v: Vec<Part> = vec![];
+    for (a, i) in p.iter().filter_map(|p| pack::split(p)) {
+        match v.iter_mut().find(|x| x.0 == a) {
+            Some(x) => x.1.push(i),
+            None => v.push((a, vec![i])),
+        }
+    }
+    v
+}
+fn ask_password(w: &Rc<Win>, name: &Path, wrong: bool, go: impl Fn(&Rc<Win>, String) + 'static) {
+    let d = Dialog::ask(&w.window, &trn("ar_locked", format::isolate(&short(name))), tr(if wrong { "ar_wrong" } else { "ar_ask" }));
+    let e = gtk::PasswordEntry::new();
+    e.set_show_peek_icon(true);
+    e.set_activates_default(true);
+    describe(&e, tr("password"));
+    d.body.append(&e);
+    let (w, f) = (w.clone(), e.clone());
+    d.go(tr("ok"), move || go(&w, f.text().into()));
+    d.cancel();
+    d.window.present();
+    e.grab_focus();
+}
+type Taken = Rc<dyn Fn(&Rc<Win>, Vec<PathBuf>)>;
+/// Takes archives apart: each beside itself, into `dir`, or into the cache.
+fn take_out(w: &Rc<Win>, v: Vec<Part>, to: To, pw: Option<String>, then: Taken) {
+    if v.is_empty() {
+        return;
+    }
+    let names: Vec<PathBuf> = v.iter().map(|x| x.0.clone()).collect();
+    let title = trn("work_unpack", say(&names));
+    let (v2, to2, pw2) = (v.clone(), to.clone(), pw.clone());
+    run(w, title, move |_| names.iter().map(|a| a.metadata().map_or(0, |m| m.len())).sum(), move |o, j, _| {
+        let mut r = Report::default();
+        for (a, only) in v2 {
+            let x = match &to2 {
+                To::Cache => o.glance(&a, &only, &glances(), pw2.as_deref(), j).map(|p| (p.into_iter().map(|path| Step::Made { path }).collect(), vec![])),
+                To::Beside => o.unpack(&a, &only, a.parent().unwrap(), pw2.as_deref(), j),
+                To::Dir(d) => o.unpack(&a, &only, d, pw2.as_deref(), j),
+            };
+            match x {
+                Ok((s, out)) => {
+                    r.steps.extend(s);
+                    r.bad.extend(out.into_iter().map(|n| (n.into(), Fault::Outside)));
+                }
+                Err(e) => {
+                    let stop = matches!(e, Fault::Stopped);
+                    r.bad.push((a, e));
+                    if stop {
+                        break;
+                    }
+                }
+            }
+        }
+        r
+    }, move |w, r| {
+        let new: Vec<PathBuf> = r.steps.iter().filter_map(|s| match s { Step::Made { path } => Some(path.clone()), _ => None }).collect();
+        if !matches!(to, To::Cache) {
+            remember(r.steps);
+        }
+        if !new.is_empty() {
+            then(w, new);
+        }
+        let (locked, bad): (Bad, Bad) = r.bad.into_iter().partition(|b| matches!(b.1, Fault::Password));
+        if let Some((first, _)) = locked.first() {
+            let again: Vec<Part> = v.into_iter().filter(|p| locked.iter().any(|b| b.0 == p.0)).collect();
+            ask_password(w, first, pw.is_some(), move |w, p| take_out(w, again.clone(), to.clone(), Some(p), then.clone()));
+        }
+        complain(w, &bad);
+    });
+}
+#[derive(Clone)]
+enum To {
+    Beside,
+    Dir(PathBuf),
+    Cache,
+}
+pub fn extract_here(w: &Rc<Win>, a: Vec<PathBuf>) {
+    take_out(w, a.into_iter().map(|a| (a, vec![])).collect(), To::Beside, None, Rc::new(|w, new| {
+        w.toast_undo(tr("done_unpack"));
+        let dir = new[0].parent().unwrap().to_path_buf();
+        // from inside the archive, out to where its contents are now
+        if w.in_archive() {
+            w.go_to_file(&new[0]);
+        }
+        w.select_in(&dir, new);
+    }));
+}
+fn extract_into(w: &Rc<Win>, v: Vec<Part>) {
+    let mut r = pick::Request::new(pick::Kind::Open { many: false, dirs: true }, tr("extract_title"));
+    r.accept = Some(tr("extract_btn").into());
+    r.dir = v.first().and_then(|x| x.0.parent()).map(Into::into);
+    let win = w.clone();
+    pick::ask_from(w.window.upcast_ref(), r, move |p| {
+        let Some(d) = p.into_iter().next() else { return };
+        let to = d.clone();
+        take_out(&win, v, To::Dir(d), None, Rc::new(move |w, new| {
+            w.toast_undo(&trn("done_unpack_to", format::isolate(&system::title(&to))));
+            w.select_in(&to, new);
+        }));
+    });
+}
+pub fn extract_to(w: &Rc<Win>, a: Vec<PathBuf>) {
+    extract_into(w, a.into_iter().map(|a| (a, vec![])).collect());
+}
+/// Some of the things inside the archive that is open.
+pub fn extract_picked(w: &Rc<Win>, p: Vec<PathBuf>) {
+    if !p.is_empty() {
+        extract_into(w, parts(&p));
+    }
+}
+pub fn copy_out(w: &Rc<Win>, p: Vec<PathBuf>) {
+    take_out(w, parts(&p), To::Cache, None, Rc::new(|w, new| put(w, new, false)));
+}
+pub fn open_packed(w: &Rc<Win>, e: &crate::files::Entry) {
+    take_out(w, parts(&[e.path.clone()]), To::Cache, None, Rc::new(|w, new| {
+        let e = crate::files::Entry::new(new[0].clone());
+        // an archive within the archive opens the same way
+        if pack::is_archive(&e.name) { w.go(&e.path) } else { w.launch(&e) }
+    }));
+}
+pub fn compress(w: &Rc<Win>, p: Vec<PathBuf>, name: String, kind: pack::Kind, pw: Option<String>) {
+    let Some(dir) = p.first().and_then(|p| p.parent()).map(|d| d.to_path_buf()) else { return };
+    let (p2, d2) = (p.clone(), dir.clone());
+    run(w, trn("work_pack", say(&p)), move |stop| p2.iter().map(|p| ops::weigh(p, stop)).sum(), move |o, j, _| {
+        let mut r = Report::default();
+        match o.pack(&p, &dir, &name, kind, pw.as_deref(), j) {
+            Ok(s) => r.steps.push(s),
+            Err(e) => r.bad.push((dir.join(name), e)),
+        }
+        r
+    }, move |w, r| {
+        if let [Step::Made { path }] = &r.steps[..] {
+            w.toast_undo(&trn("done_pack", format::isolate(&short(path))));
+            w.select_in(&d2, vec![path.clone()]);
+        }
+        remember(r.steps);
+        complain(w, &r.bad);
+    });
+}
+
 /// Stops at system folders and asks about sensitive ones before `go`.
 fn careful(w: &Rc<Win>, p: &[PathBuf], go: impl Fn(&Rc<Win>) + 'static) {
     let o = Ops::user();
@@ -206,6 +369,9 @@ fn careful(w: &Rc<Win>, p: &[PathBuf], go: impl Fn(&Rc<Win>) + 'static) {
 }
 
 pub fn trash(w: &Rc<Win>, p: Vec<PathBuf>) {
+    if sealed(w, &p) {
+        return;
+    }
     if p.is_empty() {
         return;
     }
@@ -261,6 +427,9 @@ fn trash_now(w: &Rc<Win>, p: Vec<PathBuf>) {
     });
 }
 pub fn delete(w: &Rc<Win>, p: Vec<PathBuf>) {
+    if sealed(w, &p) {
+        return;
+    }
     if p.is_empty() {
         return;
     }
@@ -343,6 +512,9 @@ pub fn restore(w: &Rc<Win>, p: Vec<PathBuf>) {
 }
 
 pub fn transfer(w: &Rc<Win>, src: Vec<PathBuf>, dir: PathBuf, copy: bool) {
+    if sealed(w, &[dir.join("x")]) || sealed(w, &src) {
+        return;
+    }
     let o = Ops::user();
     if o.is_trash(&dir) {
         // dropping on the trash means deleting
@@ -449,6 +621,9 @@ pub fn choose(w: &Rc<Win>, src: Vec<PathBuf>, copy: bool) {
 }
 
 pub fn new_folder(w: &Rc<Win>) {
+    if sealed(w, &[w.dir().join("x")]) {
+        return;
+    }
     match Ops::user().new_folder(&w.dir(), tr("new_folder")) {
         Ok(s) => {
             let Step::Made { path } = &s else { return };
@@ -518,6 +693,9 @@ pub fn redo(w: &Rc<Win>) {
 // ---- clipboard ----
 
 pub fn put(w: &Rc<Win>, p: Vec<PathBuf>, cut: bool) {
+    if sealed(w, &p) {
+        return;
+    }
     if p.is_empty() {
         return;
     }

@@ -8,7 +8,7 @@ use crate::tab::{normal_zoom, set_view, view_of, State, Tab};
 use crate::pick::{self, Kind, Pick};
 use crate::ui::*;
 use crate::ops::Ops;
-use crate::{dialogs, format, icons, keys, sidebar, system, theme, work};
+use crate::{dialogs, format, icons, keys, pack, sidebar, system, theme, work};
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib, pango};
 use std::cell::{Cell, RefCell};
@@ -84,7 +84,7 @@ fn last_tabs() -> (Vec<PathBuf>, usize) {
     let (tx, rx) = std::sync::mpsc::channel();
     for (i, p) in all.iter().cloned().enumerate() {
         let tx = tx.clone();
-        std::thread::spawn(move || tx.send((i, p.is_dir())));
+        std::thread::spawn(move || tx.send((i, p.is_dir() || pack::split(&p).is_some())));
     }
     drop(tx);
     // a drive that does not answer must not hold the window back; its tab
@@ -339,6 +339,23 @@ impl Win {
         let w = self.clone();
         search.connect_changed(move |e| w.search(&e.text()));
         find.append(&search);
+        let w = self.clone();
+        let x = css(button("", None, &format!("{} (Esc)", tr("search_clear")), move || {
+            w.ui().search.set_text("");
+            w.ui().search.grab_focus();
+        }), "clear");
+        x.set_child(Some(&Glyph::sized("x", 14)));
+        x.set_valign(gtk::Align::Center);
+        // keeps its place while hidden, so that the text does not jump
+        x.set_opacity(0.);
+        x.set_can_target(false);
+        x.set_focusable(false);
+        find.append(&x);
+        search.connect_changed(move |e| {
+            let some = !e.text().is_empty();
+            x.set_opacity(if some { 1. } else { 0. });
+            x.set_can_target(some);
+        });
         for x in [&back, &fwd, &up] {
             nav.append(x);
         }
@@ -528,6 +545,11 @@ impl Win {
     fn info_on(&self) -> bool {
         config::get(|c| if self.pick.is_some() { c.pick_info } else { c.info })
     }
+    /// After a change to the sidebar, which tabs take their icons from.
+    pub fn side_changed(self: &Rc<Self>) {
+        sidebar::fill(self);
+        self.draw_tabs();
+    }
     /// The width the user gave the sidebar, as far as the window has room.
     fn fit_side(&self) {
         let info = if self.info_on() { 270 } else { 0 };
@@ -545,6 +567,21 @@ impl Win {
             let w = self.clone();
             let main = button(system::icon_of(&d), Some(&name), &d.to_string_lossy(), move || w.select_tab(i));
             describe(&main, &name);
+            // the icon and colour the folder has in the sidebar
+            if let (Some((icon, hue)), Some(h)) = (sidebar::look_of(&d), main.child().and_downcast::<gtk::Box>()) {
+                let own = icon.and_then(|i| icons::chosen(&i, 20));
+                let plain = own.is_none();
+                let g = own.unwrap_or_else(|| Glyph::new(system::icon_of(&d)).upcast());
+                match hue {
+                    Some(c) => g.add_css_class(&format!("hue-{c}")),
+                    None if !plain => g.add_css_class("own"),
+                    None => {}
+                }
+                if let Some(old) = h.first_child() {
+                    h.remove(&old);
+                }
+                h.prepend(&g);
+            }
             main.set_hexpand(true);
             let wide = tab_width(if self.window.width() > 0 { self.window.width() } else { self.window.default_size().0 }, self.tabs.borrow().len());
             main.set_size_request(wide, -1);
@@ -733,6 +770,10 @@ impl Win {
         };
         if self.pick.is_some() {
             add(b("nf", tr("new_folder"), "Ctrl+Shift+N", false, work::new_folder), None);
+        } else if self.in_archive() {
+            add(b("box", tr("extract_all"), "", false, |w| work::extract_here(w, vec![w.archive()])), None);
+            add(b("mv", tr("extract_sel"), "", false, |w| work::extract_picked(w, w.paths())), Some(Need::Any));
+            add(b("copy", tr("copy"), "Ctrl+C", false, |w| work::copy_out(w, w.paths())), Some(Need::Any));
         } else if self.in_trash() {
             add(b("undo", tr("restore"), "", false, |w| work::restore(w, w.paths())), Some(Need::Any));
             add(b("x", tr("delete_perm"), "Delete", false, |w| work::delete(w, w.paths())), Some(Need::Any));
@@ -797,6 +838,13 @@ impl Win {
     }
     pub fn in_trash(&self) -> bool {
         Ops::user().is_trash(&self.dir())
+    }
+    pub fn in_archive(&self) -> bool {
+        !self.tabs.borrow().is_empty() && pack::split(&self.dir()).is_some()
+    }
+    /// The archive that is open in this tab.
+    fn archive(&self) -> PathBuf {
+        pack::split(&self.dir()).map(|x| x.0).unwrap_or_default()
     }
     pub fn paths(&self) -> Vec<PathBuf> {
         self.tab().selected().into_iter().map(|e| e.path).collect()
@@ -1118,7 +1166,7 @@ impl Win {
         let w = self.clone();
         glib::idle_add_local_once(move || w.show_tab());
     }
-    fn go_to_file(self: &Rc<Self>, p: &Path) {
+    pub fn go_to_file(self: &Rc<Self>, p: &Path) {
         let t = self.tab();
         let i = t.at.get() + 1;
         t.hist.borrow_mut().truncate(i);
@@ -1164,6 +1212,15 @@ impl Win {
         if self.pick.is_some() {
             return pick::activate(self, e);
         }
+        if self.in_archive() {
+            return work::open_packed(self, e);
+        }
+        if config::get(|c| c.peek) && pack::is_archive(&e.name) {
+            return self.go(&e.path);
+        }
+        self.launch(e);
+    }
+    pub fn launch(self: &Rc<Self>, e: &Entry) {
         match system::default_app(e) {
             Some(a) => {
                 if !system::launch(&a, &[e.path.clone()], &WidgetExt::display(&self.window)) {
@@ -1207,6 +1264,16 @@ impl Win {
             let (w, e) = (self.clone(), e.clone());
             move || f(&w, &e)
         };
+        if self.in_archive() && self.pick.is_none() {
+            return menu(at, x, y, vec![
+                item_if(one, if e.is_dir { "folder" } else { "open" }, tr("open"), "Enter", on(|w, e| w.open_entry(e))),
+                Row::Sep,
+                item("mv", tr("extract_sel"), "", on(|w, _| work::extract_picked(w, w.paths()))),
+                item("copy", tr("copy"), "Ctrl+C", on(|w, _| work::copy_out(w, w.paths()))),
+                Row::Sep,
+                item_if(one, "info", tr("properties"), "Alt+Enter", on(dialogs::properties)),
+            ]);
+        }
         if self.pick.is_some() {
             return menu(at, x, y, vec![
                 item("ok", tr("open"), "Enter", on(|w, _| pick::accept(w))),
@@ -1251,6 +1318,17 @@ impl Win {
         if has("copy_to") {
             r.push(item("copy", tr("copy_to"), "", on(|w, _| work::choose(w, w.paths(), true))));
         }
+        let packed = has("extract") && s.iter().all(|e| !e.is_dir && pack::is_archive(&e.name));
+        if packed || has("compress") {
+            r.push(Row::Sep);
+        }
+        if packed {
+            r.push(item("box", tr("extract_here"), "", on(|w, _| work::extract_here(w, w.paths()))));
+            r.push(item("mv", tr("extract"), "", on(|w, _| work::extract_to(w, w.paths()))));
+        }
+        if has("compress") {
+            r.push(item("box", tr("compress"), "", on(|w, _| dialogs::compress(w, w.paths()))));
+        }
         r.push(Row::Sep);
         r.push(item_if(one, "ren", tr("rename"), "F2", on(|w, _| w.tab().rename(w))));
         if has("copy_path") {
@@ -1283,6 +1361,14 @@ impl Win {
                 Row::Sep,
                 item("refresh", tr("refresh"), "F5", on(|w| w.tab().load(w, None))),
                 item(if config::get(|c| c.hidden) { "ok" } else { "" }, tr("hidden"), "Ctrl+H", on(|w| w.toggle_hidden())),
+            ]);
+        }
+        if self.in_archive() {
+            return menu(at, x, y, vec![
+                item("box", tr("extract_all"), "", on(|w| work::extract_here(w, vec![w.archive()]))),
+                item("mv", tr("extract"), "", on(|w| work::extract_to(w, vec![w.archive()]))),
+                Row::Sep,
+                item("ok", tr("select_all"), "Ctrl+A", on(|w| { w.tab().sel.select_all(); })),
             ]);
         }
         let mut r = vec![];
@@ -1415,6 +1501,7 @@ impl Win {
                 (',', _) => dialogs::settings(self),
                 ('h', _) => self.toggle_hidden(),
                 ('r', _) => self.tab().load(self, None),
+                ('c', _) if !typing && self.in_archive() => work::copy_out(self, self.paths()),
                 ('c', _) if !typing => work::put(self, self.paths(), false),
                 ('x', _) if !typing && !self.in_trash() => work::put(self, self.paths(), true),
                 ('v', _) if !typing && !self.in_trash() => work::paste(self),

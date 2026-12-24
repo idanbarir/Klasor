@@ -95,6 +95,10 @@ pub struct Config {
     pub pick_dir: Option<PathBuf>,
     pub pick_size: (i32, i32),
     pub pick_info: bool,
+    /// Archives open inside Klasor.
+    pub peek: bool,
+    /// The kind of archive made last.
+    pub pack: String,
     /// The app that opened folders before Klasor did.
     pub files_before: Option<String>,
     /// The open tabs, and which of them is in front.
@@ -135,6 +139,8 @@ impl Default for Config {
             pick_dir: None,
             pick_size: (1000, 680),
             pick_info: false,
+            peek: true,
+            pack: "zip".into(),
             files_before: None,
             tabs: vec![],
             tab: 0,

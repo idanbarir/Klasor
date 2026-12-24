@@ -33,6 +33,16 @@ fn hue(side: &[Side], k: usize) -> Option<String> {
     })
 }
 
+/// How the sidebar shows a folder: its own icon, if it has one, and colour.
+pub fn look_of(p: &Path) -> Option<(Option<String>, Option<String>)> {
+    config::get(|c| {
+        let all = || (0..c.side.len()).filter(|k| c.side[*k].heading.is_none() && system::side_path(&c.side[*k]).as_deref() == Some(p));
+        // of two entries for one folder, the one with an icon speaks for it
+        let k = all().find(|k| c.side[*k].icon.is_some()).or_else(|| all().next())?;
+        Some((c.side[k].icon.clone(), hue(&c.side, k)))
+    })
+}
+
 fn row(w: &Rc<Win>, icon: &str, own: Option<&str>, text: &str, path: PathBuf, hue: Option<String>, here: &Path) -> gtk::Box {
     let b = css(hbox(10), "siderow");
     let g = own.and_then(|i| icons::chosen(i, 20)).unwrap_or_else(|| Glyph::new(icon).upcast());
@@ -189,7 +199,7 @@ fn context(w: &Rc<Win>, k: usize, at: &gtk::Widget, x: f64, y: f64) {
         let w = w.clone();
         move || {
             config::set(|c| f(&mut c.side, k));
-            fill(&w)
+            w.side_changed()
         }
     };
     let (a, b, c, i) = (w.clone(), w.clone(), w.clone(), w.clone());
@@ -224,7 +234,7 @@ pub fn pin(w: &Rc<Win>, p: &Path) {
         let at = if c.side.first().is_some_and(|s| s.heading.is_some()) { list_end(&c.side, 0) } else { 0 };
         c.side.insert(at, Side::folder(p.into()));
     });
-    fill(w);
+    w.side_changed();
     w.toast(tr("pinned"));
 }
 

@@ -10,6 +10,7 @@ mod i18n;
 mod icons;
 mod keys;
 mod ops;
+mod pack;
 mod pick;
 mod pool;
 mod portal;
@@ -93,13 +94,16 @@ fn show(app: &gtk::Application, v: Vec<(gio::File, Look)>) {
     let w = have.filter(|_| asked).unwrap_or_else(|| {
         // a second window starts empty, not as a copy of the first
         let first = WINS.with_borrow(|w| w.is_empty());
+        if first {
+            std::thread::spawn(|| ops::Ops::user().forget_glances(&work::glances()));
+        }
         let w = window::Win::new(app, first, asked);
         WINS.with_borrow_mut(|v| v.push(w.clone()));
         w
     });
     let mut picked: Vec<PathBuf> = vec![];
     for (p, l) in v {
-        if l == Look::Open && (p.is_dir() || system::place_of(&p) == Some("trash")) {
+        if l == Look::Open && (p.is_dir() || system::place_of(&p) == Some("trash") || pack::split(&p).is_some()) {
             w.show_folder(p);
         } else if p.parent().is_some() {
             if l == Look::Properties {

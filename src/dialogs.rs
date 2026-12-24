@@ -4,6 +4,7 @@ use crate::config::{self, list_end, Side};
 use crate::files::{self, Entry};
 use crate::i18n::{self, tr, trn};
 use crate::icons::FileIcon;
+use crate::pack::Kind;
 use crate::ui::*;
 use crate::window::Win;
 use crate::{desktop, facts, format, pick, sidebar, system, theme, thumbs};
@@ -37,7 +38,7 @@ pub fn rename_side(w: &Rc<Win>, k: usize) {
                 s.heading = Some(t);
             }
         });
-        sidebar::fill(&w);
+        w.side_changed();
     });
     d.cancel();
     d.window.present();
@@ -54,8 +55,93 @@ pub fn new_list(w: &Rc<Win>, k: usize) {
         let t = e2.text().trim().to_string();
         if !t.is_empty() {
             config::set(|c| c.side.insert(k.min(c.side.len()), Side::head(&t)));
-            sidebar::fill(&w);
+            w.side_changed();
         }
+    });
+    d.cancel();
+    d.window.present();
+    e.grab_focus();
+}
+/// Name, kind and password of a new archive.
+pub fn compress(w: &Rc<Win>, p: Vec<std::path::PathBuf>) {
+    let Some(first) = p.first() else { return };
+    let d = Dialog::new(&w.window, tr("compress_title"), 500);
+    // one file lends its name; several, the folder they are in
+    let name = match &p[..] {
+        [x] if !x.is_dir() => x.file_stem(),
+        [x] => x.file_name(),
+        _ => first.parent().and_then(|d| d.file_name()),
+    };
+    d.body.append(&css(label(tr("name")), "bold"));
+    let e = gtk::Entry::new();
+    e.set_text(&name.map_or("archive".into(), |n| n.to_string_lossy()));
+    e.set_activates_default(true);
+    describe(&e, tr("name"));
+    let ext = css(gtk::Label::new(None), "dim");
+    let row = hbox(8);
+    let f = field(&e);
+    f.set_hexpand(true);
+    row.append(&f);
+    row.append(&ext);
+    d.body.append(&row);
+    let head = css(label(tr("ar_kind")), "bold");
+    head.set_margin_top(10);
+    d.body.append(&head);
+    let kinds = hbox(6);
+    let note = css(wrap_label(""), "dim small");
+    note.set_width_chars(40);
+    let lock = vbox(8);
+    let l = css(label(tr("ar_password")), "bold");
+    l.set_margin_top(10);
+    lock.append(&l);
+    let pw = gtk::PasswordEntry::new();
+    pw.set_show_peek_icon(true);
+    pw.set_activates_default(true);
+    describe(&pw, tr("password"));
+    lock.append(&pw);
+    lock.append(&css(wrap_label(tr("ar_password_note")), "dim small"));
+    let last = config::get(|c| c.pack.clone());
+    let kind = Rc::new(Cell::new(Kind::ALL.into_iter().find(|k| k.ext() == last).unwrap_or(Kind::Zip)));
+    let all: Rc<Vec<gtk::Button>> = Rc::new(Kind::ALL.iter().map(|k| css(gtk::Button::with_label(&k.ext().to_uppercase()), "seg")).collect());
+    let show = {
+        let (all, kind, ext, note, lock) = (all.clone(), kind.clone(), ext.clone(), note.clone(), lock.clone());
+        move |k: Kind| {
+            kind.set(k);
+            for (b, x) in all.iter().zip(Kind::ALL) {
+                if x == k { b.add_css_class("on") } else { b.remove_css_class("on") }
+            }
+            ext.set_text(&format::ltr(&format!(".{}", k.ext())));
+            note.set_text(tr(match k {
+                Kind::Zip => "ar_zip",
+                Kind::SevenZ => "ar_7z",
+                Kind::TarGz => "ar_gz",
+                Kind::TarXz => "ar_xz",
+                Kind::TarZst => "ar_zst",
+            }));
+            lock.set_visible(k == Kind::Zip);
+        }
+    };
+    for (b, k) in all.iter().zip(Kind::ALL) {
+        let s = show.clone();
+        b.connect_clicked(move |_| s(k));
+        kinds.append(b);
+    }
+    show(kind.get());
+    d.body.append(&kinds);
+    d.body.append(&note);
+    d.body.append(&lock);
+    let (w, e2) = (w.clone(), e.clone());
+    d.go(tr("compress_btn"), move || {
+        let k = kind.get();
+        let end = format!(".{}", k.ext());
+        let n = e2.text().trim().to_string();
+        let n = n.strip_suffix(&end).unwrap_or(&n);
+        if !crate::ops::valid_name(n) {
+            return w.toast(tr("bad_name"));
+        }
+        config::set(|c| c.pack = k.ext().into());
+        let key = Some(pw.text().to_string()).filter(|p| k == Kind::Zip && !p.is_empty());
+        crate::work::compress(&w, p.clone(), format!("{n}{end}"), k, key);
     });
     d.cancel();
     d.window.present();
@@ -71,7 +157,7 @@ pub fn add_folder(w: &Rc<Win>, k: usize) {
             let at = list_end(&c.side, k.min(c.side.len() - 1));
             c.side.splice(at..at, p.into_iter().map(Side::folder));
         });
-        sidebar::fill(&win);
+        win.side_changed();
     });
 }
 pub fn color(w: &Rc<Win>, k: usize) {
@@ -120,7 +206,7 @@ pub fn color(w: &Rc<Win>, k: usize) {
                 s.plain_icons = !b.is_active();
             }
         });
-        sidebar::fill(&w);
+        w.side_changed();
     });
     d.cancel();
     d.window.present();
@@ -239,7 +325,7 @@ pub fn icon(w: &Rc<Win>, k: usize) {
                 s.icon = chosen.clone();
             }
         });
-        sidebar::fill(&w);
+        w.side_changed();
     });
     d.cancel();
     d.window.present();
@@ -479,11 +565,16 @@ pub fn describe_entry(into: &gtk::Box, e: &Entry, big: bool, scale: i32) -> Arc<
     }
     let kind = tr(if e.is_dir { "k_folder" } else { format::kind(&e.ext()).key });
     let raw = if e.path.parent().is_none() { system::title(&e.path) } else { system::place_of(&e.path).map(|p| tr(p).to_string()).unwrap_or(format::name(&e.name, e.is_dir, true)) };
-    let name = css(wrap_label(&raw), "title");
+    // a short name in one piece starts where the lines below it do, also when
+    // it runs the other way
+    let long = raw.chars().count() > 18;
+    let name = css(if long { wrap_label(&raw) } else { label(&raw) }, "title");
     name.set_halign(gtk::Align::Start);
-    name.set_lines(4);
-    name.set_width_chars(14);
-    name.set_ellipsize(pango::EllipsizeMode::End);
+    if long {
+        name.set_lines(4);
+        name.set_width_chars(14);
+        name.set_ellipsize(pango::EllipsizeMode::End);
+    }
     if big {
         let pv = css(vbox(0), "pv");
         ic.set_vexpand(true);
@@ -604,7 +695,7 @@ pub fn properties(w: &Rc<Win>, e: &Entry) {
 
 const SECTIONS: &[&str] = &["s_look", "s_files", "s_mouse", "s_menu", "s_side", "s_apps", "s_about"];
 /// Actions of the right-click menu that can be switched off.
-pub const MENU: &[&str] = &["open_with", "open_tab", "terminal", "move_to", "copy_to", "pin", "copy_path", "delete_perm", "properties"];
+pub const MENU: &[&str] = &["open_with", "open_tab", "terminal", "move_to", "copy_to", "extract", "compress", "pin", "copy_path", "delete_perm", "properties"];
 
 struct Set {
     w: Rc<Win>,
@@ -792,6 +883,7 @@ impl Set {
         });
         self.sw(tr("s_perfolder"), c.per_folder, |c, v| c.per_folder = v);
         self.sw(tr("s_dirfirst"), c.dirs_first, |c, v| c.dirs_first = v);
+        self.sw(tr("s_peek"), c.peek, |c, v| c.peek = v);
         self.sw(tr("s_ext"), c.ext, |c, v| c.ext = v);
         self.sw(tr("s_hidden"), c.hidden, |c, v| c.hidden = v);
         self.sw(tr("s_info"), c.info, |c, v| c.info = v);

@@ -22,6 +22,7 @@ pub enum State {
     Ready,
     Denied,
     Gone,
+    Broken,
 }
 pub struct Tab {
     pub root: gtk::Overlay,
@@ -42,6 +43,8 @@ pub struct Tab {
     typed: RefCell<(String, i64)>,
     /// Cells of the name column that exist now, to rename in and to repaint.
     cells: RefCell<Vec<(glib::WeakRef<gtk::ListItem>, glib::WeakRef<gtk::Box>)>>,
+    /// All cells, to find the file under the pointer.
+    wired: RefCell<Vec<(glib::WeakRef<gtk::ListItem>, glib::WeakRef<gtk::Box>)>>,
     /// To be marked, and perhaps renamed, once the folder is read.
     after: RefCell<Option<(Vec<PathBuf>, bool)>>,
     /// Counts events; a pending click-to-rename is dropped when it moves on.
@@ -156,6 +159,7 @@ impl Tab {
             icons: RefCell::default(),
             typed: RefCell::default(),
             cells: RefCell::default(),
+            wired: RefCell::default(),
             after: RefCell::default(),
             slow: Cell::new(0),
             takes: Cell::new(false),
@@ -214,6 +218,7 @@ impl Tab {
                         Loaded::Full(v) => (v, State::Ready),
                         Loaded::Denied => (vec![], State::Denied),
                         Loaded::Gone => (vec![], State::Gone),
+                        Loaded::Broken => (vec![], State::Broken),
                     };
                     tab.all.replace(v);
                     tab.state.set(s);
@@ -337,6 +342,7 @@ impl Tab {
             _ if !none => return,
             State::Denied => (tr("denied"), ""),
             State::Gone => (tr("gone"), ""),
+            State::Broken => (tr("f_archive"), ""),
             _ if search && busy => (tr("searching"), ""),
             _ if busy => return,
             _ if search => (tr("no_results"), tr("no_results_sub")),
@@ -368,6 +374,9 @@ impl Tab {
     }
     /// Turns the marked file's name into a field.
     pub fn rename(self: &Rc<Self>, w: &Rc<Win>) {
+        if w.in_archive() {
+            return;
+        }
         let s = self.selected();
         let [e] = &s[..] else { return };
         let i = gtk::BitsetIter::init_first(&self.sel.selection()).map_or(0, |x| x.1);
@@ -530,6 +539,7 @@ impl Tab {
         let v = view_of(&self.dir());
         self.icons.borrow_mut().clear();
         self.cells.borrow_mut().clear();
+        self.wired.borrow_mut().clear();
         // the old view goes first, so that only its text is scaled here
         self.scroll.set_child(gtk::Widget::NONE);
         self.scale_text(&v);
@@ -539,7 +549,10 @@ impl Tab {
             let (t, w) = (self.clone(), w.clone());
             move |i: u32| {
                 if let Some(e) = t.item(i) {
-                    w.open_entry(&e);
+                    // opening a folder replaces this very list, which must
+                    // first be done with the click
+                    let w = w.clone();
+                    glib::idle_add_local_once(move || w.open_entry(&e));
                 }
             }
         };
@@ -596,9 +609,61 @@ impl Tab {
                 glib::Propagation::Stop
             });
             self.scroll.add_controller(z);
+            // in a window for choosing, nothing is moved by accident
+            if w.pick.is_none() {
+                self.drags();
+            }
             let t = Rc::downgrade(self);
             crate::work::accept(w, &self.scroll, false, move || t.upgrade().filter(|t| t.query.borrow().is_empty()).map(|t| t.dir()));
         }
+    }
+
+    fn grabs(&self, l: &gtk::ListItem, c: &gtk::Box, x: f64, y: f64) -> bool {
+        let hit = c.pick(x, y, gtk::PickFlags::DEFAULT);
+        let named = c.has_css_class("tile") || c.has_css_class("lrow") || c.has_css_class("namecell");
+        self.sel.is_selected(l.position()) || named && hit.is_some_and(|h| h.is::<FileIcon>() || h.is::<gtk::Label>())
+    }
+    /// The one source of drags, for the whole list. With one on every cell,
+    /// GTK 4.14 broke its memory when the list was replaced after a click.
+    fn drags(self: &Rc<Self>) {
+        let d = gtk::DragSource::new();
+        d.set_actions(gdk::DragAction::COPY | gdk::DragAction::MOVE);
+        let (t, from) = (Rc::downgrade(self), Rc::new(RefCell::new(None::<glib::WeakRef<gtk::Widget>>)));
+        let f = from.clone();
+        d.connect_prepare(move |d, x, y| {
+            let t = t.upgrade()?;
+            let all = d.widget()?;
+            let mut at = all.pick(x, y, gtk::PickFlags::DEFAULT);
+            let (l, c) = loop {
+                let a = at?;
+                let hit = t.wired.borrow().iter().find_map(|w| w.1.upgrade().filter(|c| *c.upcast_ref::<gtk::Widget>() == a).zip(w.0.upgrade()));
+                if let Some((c, l)) = hit {
+                    break (l, c);
+                }
+                at = a.parent();
+            };
+            let p = all.compute_point(&c, &gtk::graphene::Point::new(x as f32, y as f32))?;
+            // what is in an archive is not a file yet
+            if l.item().is_none() || !t.grabs(&l, &c, p.x() as f64, p.y() as f64) || crate::pack::split(&t.dir()).is_some() {
+                return None;
+            }
+            if !t.sel.is_selected(l.position()) {
+                t.sel.select_item(l.position(), true);
+            }
+            f.replace(c.first_child().map(|w| w.downgrade()));
+            let p: Vec<_> = t.selected().into_iter().map(|e| e.path).collect();
+            Some(system::file_list(&p))
+        });
+        let t = Rc::downgrade(self);
+        d.connect_drag_begin(move |d, _| {
+            if let Some(t) = t.upgrade() {
+                t.slow.set(t.slow.get() + 1);
+            }
+            if let Some(c) = from.take().and_then(|w| w.upgrade()) {
+                d.set_icon(Some(&gtk::WidgetPaintable::new(Some(&c))), 12, 12);
+            }
+        });
+        self.scroll.add_controller(d);
     }
 
     fn wire(self: &Rc<Self>, w: &Rc<Win>, cell: &gtk::Box, li: &gtk::ListItem) {
@@ -618,19 +683,13 @@ impl Tab {
                 win.new_tab(e.path, false);
             }
         });
-        let d = gtk::DragSource::new();
-        d.set_actions(gdk::DragAction::COPY | gdk::DragAction::MOVE);
         // Dragging starts on the icon or the name, or anywhere on a file that
         // is already marked. Elsewhere, pulling draws a selection frame.
         let holds = {
             let (t, l, c) = (self.clone(), li.downgrade(), cell.downgrade());
-            move |x: f64, y: f64| {
-                let (Some(l), Some(c)) = (l.upgrade(), c.upgrade()) else { return false };
-                let hit = c.pick(x, y, gtk::PickFlags::DEFAULT);
-                let named = c.has_css_class("tile") || c.has_css_class("lrow") || c.has_css_class("namecell");
-                t.sel.is_selected(l.position()) || named && hit.is_some_and(|h| h.is::<FileIcon>() || h.is::<gtk::Label>())
-            }
+            move |x: f64, y: f64| l.upgrade().zip(c.upgrade()).is_some_and(|(l, c)| t.grabs(&l, &c, x, y))
         };
+        self.wired.borrow_mut().push((li.downgrade(), cell.downgrade()));
         let press = gtk::GestureClick::new();
         press.set_propagation_phase(gtk::PropagationPhase::Capture);
         let (t, h, l, win) = (self.clone(), holds.clone(), li.downgrade(), w.clone());
@@ -659,29 +718,6 @@ impl Tab {
             }
         });
         cell.add_controller(press);
-        let (t, l) = (self.clone(), li.downgrade());
-        d.connect_prepare(move |_, x, y| {
-            if !holds(x, y) {
-                return None;
-            }
-            let i = l.upgrade()?.position();
-            if !t.sel.is_selected(i) {
-                t.sel.select_item(i, true);
-            }
-            let p: Vec<_> = t.selected().into_iter().map(|e| e.path).collect();
-            Some(system::file_list(&p))
-        });
-        let (l, t) = (li.downgrade(), self.clone());
-        d.connect_drag_begin(move |d, _| {
-            t.slow.set(t.slow.get() + 1);
-            if let Some(c) = l.upgrade().and_then(|l| l.child()).and_then(|c| c.first_child()) {
-                d.set_icon(Some(&gtk::WidgetPaintable::new(Some(&c))), 12, 12);
-            }
-        });
-        // in a window for choosing, nothing is moved by accident
-        if w.pick.is_none() {
-            cell.add_controller(d);
-        }
         let (t, l) = (Rc::downgrade(self), li.downgrade());
         crate::work::accept(w, cell, true, move || {
             let e = t.upgrade()?.item(l.upgrade()?.position())?;

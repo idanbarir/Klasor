@@ -19,7 +19,7 @@ struct Cache {
 thread_local!(static MEM: RefCell<Cache> = RefCell::default());
 
 pub fn wanted(e: &Entry) -> bool {
-    !e.is_dir && e.size > 0 && matches!(format::kind(&e.ext()).key, "k_image" | "k_video" | "k_pdf") && !matches!(e.ext().as_str(), "psd" | "xcf")
+    !e.is_dir && e.size > 0 && !e.path.parent().is_some_and(|p| crate::pack::split(p).is_some()) && matches!(format::kind(&e.ext()).key, "k_image" | "k_video" | "k_pdf") && !matches!(e.ext().as_str(), "psd" | "xcf")
 }
 pub fn ready(e: &Entry, px: i32) -> Option<gdk::Texture> {
     MEM.with_borrow_mut(|m| {
