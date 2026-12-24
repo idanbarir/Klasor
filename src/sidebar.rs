@@ -1,0 +1,322 @@
+//! The sidebar: one list in which headings, built-in places and personal
+//! folders can sit in any order.
+
+use crate::config::{self, list_end, move_entry, move_list, Side};
+use crate::dialogs;
+use crate::i18n::tr;
+use crate::icons::Glyph;
+use crate::system;
+use crate::ui::*;
+use crate::window::Win;
+use gtk::prelude::*;
+use gtk::{gdk, glib};
+use std::cell::{Cell, RefCell};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+pub fn label_of(s: &Side) -> String {
+    if let Some(h) = &s.heading {
+        return if matches!(h.as_str(), "my" | "places" | "drives") { tr(h).into() } else { h.clone() };
+    }
+    s.label.clone().unwrap_or_else(|| system::side_path(s).map(|p| system::title(&p)).unwrap_or_default())
+}
+/// Colour class for entry `k`: its own, or the one of its list.
+fn hue(side: &[Side], k: usize) -> Option<String> {
+    let s = &side[k];
+    if s.heading.is_some() {
+        return s.color.clone().filter(|_| !s.plain_heading);
+    }
+    s.color.clone().or_else(|| {
+        let h = side[..k].iter().rev().find(|s| s.heading.is_some())?;
+        h.color.clone().filter(|_| !h.plain_icons)
+    })
+}
+
+fn row(w: &Rc<Win>, icon: &str, text: &str, path: PathBuf, hue: Option<String>, here: &Path) -> gtk::Box {
+    let b = css(hbox(10), "siderow");
+    let g = Glyph::new(icon);
+    if let Some(h) = hue {
+        g.add_css_class(&format!("hue-{h}"));
+    }
+    b.append(&g);
+    let l = name_label(text);
+    l.set_hexpand(true);
+    b.append(&l);
+    if path == here {
+        b.add_css_class("on");
+    }
+    if system::place_of(&path).is_none() {
+        b.set_tooltip_text(Some(&path.to_string_lossy()));
+    }
+    b.set_focusable(true);
+    b.set_accessible_role(gtk::AccessibleRole::Link);
+    describe(&b, text);
+    let go = {
+        let (w, p) = (w.clone(), path.clone());
+        move || w.go(&p)
+    };
+    let g = gtk::GestureClick::new();
+    let go2 = go.clone();
+    g.connect_released(move |g, _, x, y| {
+        if g.widget().is_some_and(|w| w.contains(x, y)) {
+            go2()
+        }
+    });
+    b.add_controller(g);
+    let k = gtk::EventControllerKey::new();
+    k.connect_key_pressed(move |_, key, _, _| {
+        if matches!(key, gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::space) {
+            go();
+            return glib::Propagation::Stop;
+        }
+        glib::Propagation::Proceed
+    });
+    b.add_controller(k);
+    let w = w.clone();
+    on_click(&b, 2, move |_, _, _, _| w.new_tab(path.clone(), false));
+    b
+}
+
+pub fn fill(w: &Rc<Win>) {
+    let ui = w.ui();
+    let b = &ui.side;
+    // keep the scroll position across a rebuild
+    let adj = ui.side_scroll.vadjustment();
+    let pos = adj.value();
+    clear(b);
+    let side = config::get(|c| c.side.clone());
+    let here = w.dir();
+    let mounts = system::mounts();
+    for (k, s) in side.iter().enumerate() {
+        let text = label_of(s);
+        let c = if s.heading.is_some() {
+            let h = css(hbox(4), "sidehead small");
+            let l = name_label(&text);
+            l.set_hexpand(true);
+            if let Some(c) = hue(&side, k) {
+                l.add_css_class(&format!("hue-{c}"));
+            }
+            h.append(&l);
+            let win = w.clone();
+            let plus = button("", None, tr("add_folder"), move || dialogs::add_folder(&win, k));
+            plus.set_child(Some(&Glyph::sized("plus", 15)));
+            h.append(&plus);
+            let win = w.clone();
+            on_click(&h, 1, move |_, n, _, _| {
+                if n == 2 {
+                    dialogs::rename_side(&win, k)
+                }
+            });
+            h
+        } else if s.id.as_deref() == Some("mounts") {
+            // an invisible place holder that shows whatever is connected
+            let m = vbox(0);
+            for x in &mounts {
+                let r = row(w, x.icon, &x.name, x.path.clone(), hue(&side, k), &here);
+                let (win, p) = (w.clone(), x.path.clone());
+                on_click(&r, 3, move |g, _, x, y| {
+                    let (a, b, c, d, e) = (win.clone(), win.clone(), win.clone(), p.clone(), p.clone());
+                    let f = p.clone();
+                    menu(&g.widget().unwrap(), x, y, vec![
+                        item("folder", tr("open"), "", move || a.go(&d)),
+                        item("plus", tr("open_tab"), "", move || b.new_tab(e.clone(), true)),
+                        item("term", tr("terminal"), "", move || c.terminal(&f)),
+                    ]);
+                });
+                m.append(&r);
+            }
+            m
+        } else {
+            let Some(p) = system::side_path(s) else {
+                // a place this computer does not have: keep its line in the settings, show nothing
+                b.append(&vbox(0));
+                continue;
+            };
+            let r = row(w, system::icon_of(&p), &text, p.clone(), hue(&side, k), &here);
+            if s.id.as_deref() == Some("disk") {
+                let v = vbox(0);
+                v.append(&r);
+                let bar = gtk::ProgressBar::new();
+                v.append(&bar);
+                let bar = bar.downgrade();
+                glib::spawn_future_local(async move {
+                    if let (Some((free, all)), Some(b)) = (crate::window::space(glib::home_dir()).await, bar.upgrade()) {
+                        b.set_fraction(1. - free as f64 / all.max(1) as f64);
+                    }
+                });
+                v
+            } else {
+                r
+            }
+        };
+        if s.id.as_deref() != Some("mounts") {
+            let win = w.clone();
+            on_click(&c, 3, move |g, _, x, y| context(&win, k, &g.widget().unwrap(), x, y));
+        }
+        let d = gtk::DragSource::new();
+        d.set_actions(gdk::DragAction::MOVE);
+        d.connect_prepare(move |d, x, y| {
+            let c = d.widget()?;
+            d.set_icon(Some(&gtk::WidgetPaintable::new(Some(&c))), x as i32, y as i32);
+            Some(gdk::ContentProvider::for_value(&format!("klasor-side:{k}").to_value()))
+        });
+        c.add_controller(d);
+        b.append(&c);
+    }
+    glib::idle_add_local_once(move || adj.set_value(pos));
+}
+
+fn context(w: &Rc<Win>, k: usize, at: &gtk::Widget, x: f64, y: f64) {
+    let side = config::get(|c| c.side.clone());
+    let s = &side[k];
+    let mut r = vec![];
+    let head = s.heading.is_some();
+    if let Some(p) = system::side_path(s) {
+        let (a, b, c, p2, p3) = (w.clone(), w.clone(), w.clone(), p.clone(), p.clone());
+        r.push(item("folder", tr("open"), "", move || a.go(&p)));
+        r.push(item("plus", tr("open_tab"), "", move || b.new_tab(p2.clone(), true)));
+        r.push(item("term", tr("terminal"), "", move || c.terminal(&p3)));
+        r.push(Row::Sep);
+    }
+    let change = |f: fn(&mut Vec<Side>, usize)| {
+        let w = w.clone();
+        move || {
+            config::set(|c| f(&mut c.side, k));
+            fill(&w)
+        }
+    };
+    let (a, b, c) = (w.clone(), w.clone(), w.clone());
+    r.push(item("ren", tr(if head { "rename_list" } else { "rename_side" }), "", move || dialogs::rename_side(&a, k)));
+    r.push(item("drop", tr("color_menu"), "", move || dialogs::color(&b, k)));
+    r.push(item_if(k > 0, "up", tr("move_up"), "", change(|s, k| {
+        if s[k].heading.is_some() {
+            let to = (0..k).rev().find(|i| s[*i].heading.is_some()).unwrap_or(0);
+            move_list(s, k, to)
+        } else {
+            move_entry(s, k, k - 1)
+        }
+    })));
+    let last = if head { list_end(&side, k) == side.len() } else { k + 1 == side.len() };
+    r.push(item_if(!last, "down", tr("move_down"), "", change(|s, k| {
+        if s[k].heading.is_some() {
+            let to = list_end(s, list_end(s, k));
+            move_list(s, k, to)
+        } else {
+            move_entry(s, k, k + 2)
+        }
+    })));
+    r.push(item("head", tr("new_list_above"), "", move || dialogs::new_list(&c, k)));
+    r.push(Row::Sep);
+    r.push(item("x", tr(if head { "remove_heading" } else { "remove_side" }), "", change(|s, k| { s.remove(k); })));
+    menu(at, x, y, r);
+}
+
+pub fn pin(w: &Rc<Win>, p: &Path) {
+    config::set(|c| {
+        let at = if c.side.first().is_some_and(|s| s.heading.is_some()) { list_end(&c.side, 0) } else { 0 };
+        c.side.insert(at, Side::folder(p.into()));
+    });
+    fill(w);
+    w.toast(tr("pinned"));
+}
+
+/// Accepts folders from the file list and the sidebar's own entries.
+/// Called once for every newly built sidebar.
+pub fn accept_drops(w: &Rc<Win>) {
+    let ui = w.ui();
+    let t = gtk::DropTarget::new(glib::Type::INVALID, gdk::DragAction::COPY | gdk::DragAction::MOVE);
+    t.set_types(&[gdk::FileList::static_type(), String::static_type()]);
+    t.set_preload(true);
+    let slot: Rc<Cell<Option<usize>>> = Rc::default();
+    let speed: Rc<Cell<f64>> = Rc::default();
+    let marked: Rc<RefCell<Option<gtk::Widget>>> = Rc::default();
+    let unmark = {
+        let m = marked.clone();
+        move || {
+            if let Some(w) = m.take() {
+                w.remove_css_class("ins");
+                w.remove_css_class("insa");
+            }
+        }
+    };
+    // scrolls by itself while a drag rests near the top or the bottom
+    let (sc, sp) = (ui.side_scroll.clone(), speed.clone());
+    ui.side_scroll.add_tick_callback(move |_, _| {
+        if sp.get() != 0. {
+            let a = sc.vadjustment();
+            a.set_value(a.value() + sp.get());
+        }
+        glib::ControlFlow::Continue
+    });
+    let (sc, b, sl, sp, un, mk) = (ui.side_scroll.clone(), ui.side.clone(), slot.clone(), speed.clone(), unmark.clone(), marked.clone());
+    t.connect_motion(move |t, _, y| {
+        let h = sc.height() as f64;
+        sp.set(if y < 45. { -7. } else if y > h - 45. { 7. } else { 0. });
+        un();
+        let from = t.value().and_then(|v| v.get::<String>().ok()).and_then(|s| s.strip_prefix("klasor-side:")?.parse::<usize>().ok());
+        let side = config::get(|c| c.side.clone());
+        if !t.value().is_some_and(|v| v.is::<gdk::FileList>()) && from.is_none() && t.value().is_some() {
+            sl.set(None);
+            return gdk::DragAction::empty();
+        }
+        let kids: Vec<gtk::Widget> = std::iter::successors(b.first_child(), |c| c.next_sibling()).collect();
+        let span = |c: &gtk::Widget| c.compute_bounds(&sc).map_or((0., 0.), |r| (r.y() as f64, (r.y() + r.height()) as f64));
+        let at = match from.filter(|k| side.get(*k).is_some_and(|s| s.heading.is_some())) {
+            // a whole list goes before or after another list, never inside it
+            Some(_) => {
+                let mut heads: Vec<usize> = (0..side.len()).filter(|i| side[*i].heading.is_some()).collect();
+                if heads.first() != Some(&0) {
+                    heads.insert(0, 0);
+                }
+                heads.into_iter().find_map(|a| {
+                    let z = list_end(&side, a);
+                    let (top, end) = (span(kids.get(a)?).0, span(kids.get(z - 1)?).1);
+                    (y < end || z == side.len()).then(|| if y < (top + end) / 2. { a } else { z })
+                })
+            }
+            None => Some(kids.iter().position(|c| { let s = span(c); y < (s.0 + s.1) / 2. }).unwrap_or(side.len())),
+        };
+        sl.set(at);
+        if let Some(at) = at {
+            let (w, c) = if at < kids.len() { (kids.get(at), "ins") } else { (kids.last(), "insa") };
+            if let Some(w) = w {
+                w.add_css_class(c);
+                mk.replace(Some(w.clone()));
+            }
+        }
+        if from.is_some() { gdk::DragAction::MOVE } else { gdk::DragAction::COPY }
+    });
+    let (un, sp) = (unmark.clone(), speed.clone());
+    t.connect_leave(move |_| {
+        un();
+        sp.set(0.);
+    });
+    let win = w.clone();
+    t.connect_drop(move |_, v, _, _| {
+        unmark();
+        speed.set(0.);
+        let Some(at) = slot.take() else { return false };
+        if let Ok(s) = v.get::<String>() {
+            let Some(k) = s.strip_prefix("klasor-side:").and_then(|k| k.parse::<usize>().ok()) else { return false };
+            config::set(|c| {
+                if k < c.side.len() {
+                    if c.side[k].heading.is_some() { move_list(&mut c.side, k, at) } else { move_entry(&mut c.side, k, at) }
+                }
+            });
+        } else if let Ok(l) = v.get::<gdk::FileList>() {
+            let p: Vec<PathBuf> = l.files().into_iter().filter_map(|f| f.path()).filter(|p| p.is_dir()).collect();
+            if p.is_empty() {
+                return false;
+            }
+            config::set(|c| {
+                c.side.splice(at..at, p.into_iter().map(Side::folder));
+            });
+            win.toast(tr("pinned"));
+        }
+        // rebuilt once the drag is over: the dragged row is part of it
+        let win = win.clone();
+        glib::idle_add_local_once(move || fill(&win));
+        true
+    });
+    ui.side_scroll.add_controller(t);
+}

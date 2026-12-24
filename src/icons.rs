@@ -1,0 +1,317 @@
+//! Line icons and file icons. Drawn from paths, so they stay sharp at any
+//! size and do not depend on the system's icon theme.
+
+use crate::format::Kind;
+use crate::theme;
+use gtk::prelude::*;
+use gtk::subclass::prelude::*;
+use gtk::{cairo, gdk, gio, glib, graphene, gsk};
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+
+fn line(name: &str) -> &'static str {
+    match name {
+        "back" => "M15 5l-7 7 7 7",
+        "fwd" => "M9 5l7 7-7 7",
+        "up" => "M12 19V5M6 11l6-6 6 6",
+        "down" => "M12 5v14M6 13l6 6 6-6",
+        "plus" => "M12 5v14M5 12h14",
+        "x" => "M6 6l12 12M18 6L6 18",
+        "search" => "M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-4-4",
+        "home" => "M4 11l8-7 8 7v9h-5v-6H9v6H4z",
+        "desktop" => "M3 5h18v11H3zM9 20h6M12 16v4",
+        "documents" => "M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6",
+        "downloads" => "M12 4v11M7 11l5 5 5-5M5 20h14",
+        "pictures" => "M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M15 8.500a.5.5 0 1 0 1 0 .5.5 0 1 0-1 0z",
+        "music" => "M9 18V6l10-2v12M9 18a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0zM19 16a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0z",
+        "videos" => "M4 6h11v12H4zM15 11l5-3v8l-5-3",
+        "disk" => "M4 13l3-8h10l3 8v6H4zM4 13h16M15.500 16h1",
+        "usb" => "M8 10h8v11H8zM10 10V4h4v6",
+        "net" => "M4 4h16v6H4zM4 14h16v6H4zM7.500 7h1M7.500 17h1M12 10v4",
+        "trash" => "M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13M10 11v5M14 11v5",
+        "folder" => "M3 6h6l2 2h10v11H3z",
+        "copy" => "M9 9h11v11H9zM5 15H4V4h11v1",
+        "ren" => "M4 20l1-4L16 5l3 3L8 19zM14 7l3 3",
+        "sort" => "M7 5v14M4 16l3 3 3-3M13 7h7M13 12h5M13 17h3",
+        "icons" => "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z",
+        "list" => "M4 6h5M4 12h5M4 18h5M14 6h6M14 12h6M14 18h6",
+        "details" => "M4 6h16M4 12h16M4 18h16",
+        "info" => "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 11v6M12 7v1",
+        "ok" => "M5 12l5 5 9-10",
+        "open" => "M14 4h6v6M20 4l-9 9M18 14v6H4V6h6",
+        "term" => "M3 5h18v14H3zM7 10l3 2.500L7 15M12.500 15H16",
+        "pin" => "M9 4h6l-1 6 3 3H7l3-3zM12 13v7",
+        "link" => "M10 14l4-4M8 12l-2 2a3 3 0 0 0 4 4l2-2M16 12l2-2a3 3 0 0 0-4-4l-2 2",
+        "set" => "M4 7h9M17 7h3M4 17h3M11 17h9M15 5a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM9 15a2 2 0 1 0 0 4 2 2 0 0 0 0-4z",
+        "head" => "M5 6h14M5 12h8M5 18h8",
+        "drop" => "M12 4c3.200 4 5 6.600 5 9.200a5 5 0 0 1-10 0C7 10.600 8.800 8 12 4z",
+        "refresh" => "M19 12a7 7 0 1 1-2-5l2 2M19 4v5h-5",
+        _ => "",
+    }
+}
+
+fn surface(w: f64, h: f64, scale: f64, draw: impl FnOnce(&cairo::Context)) -> Option<gdk::Texture> {
+    let (pw, ph) = ((w * scale).ceil() as i32, (h * scale).ceil() as i32);
+    let mut s = cairo::ImageSurface::create(cairo::Format::ARgb32, pw.max(1), ph.max(1)).ok()?;
+    {
+        let cr = cairo::Context::new(&s).ok()?;
+        cr.scale(scale, scale);
+        draw(&cr);
+    }
+    let stride = s.stride() as usize;
+    let b = glib::Bytes::from(&*s.data().ok()?);
+    Some(gdk::MemoryTexture::new(pw.max(1), ph.max(1), gdk::MemoryFormat::B8g8r8a8Premultiplied, &b, stride).upcast())
+}
+fn path(cr: &cairo::Context, d: &str) {
+    if let Ok(p) = gsk::Path::parse(d) {
+        p.to_cairo(cr);
+    }
+}
+fn rgb(c: u32) -> [f64; 3] {
+    [16, 8, 0].map(|s| (c >> s & 255) as f64 / 255.)
+}
+fn fill(cr: &cairo::Context, d: &str, c: [f64; 3]) {
+    cr.new_path();
+    path(cr, d);
+    cr.set_source_rgb(c[0], c[1], c[2]);
+    let _ = cr.fill();
+}
+
+fn draw_folder(cr: &cairo::Context) {
+    let c = theme::colors();
+    fill(cr, "M5 14a4 4 0 0 1 4-4h15l6 7h25a4 4 0 0 1 4 4v29H5z", c.folder_back);
+    fill(cr, "M5 25h54v25a4 4 0 0 1-4 4H9a4 4 0 0 1-4-4z", c.folder);
+}
+fn draw_file(cr: &cairo::Context, kind: Kind, label: &str) {
+    let dark = theme::dark();
+    let (page, edge, fold) = if dark { (0xe2e5e7, 0x858f95, 0xb0b9be) } else { (0xf7f8f9, 0xa3adb3, 0xcdd4d8) };
+    fill(cr, "M13 5h27l12 12v42H13z", rgb(page));
+    let stroke = |d: &str, c: u32, w: f64| {
+        cr.new_path();
+        path(cr, d);
+        let c = rgb(c);
+        cr.set_source_rgb(c[0], c[1], c[2]);
+        cr.set_line_width(w);
+        let _ = cr.stroke();
+    };
+    stroke("M13 5h27l12 12v42H13z", edge, 1.5);
+    fill(cr, "M40 5v12h12z", rgb(fold));
+    if kind.key == "k_archive" {
+        cr.set_dash(&[3., 3.], 0.);
+        stroke("M31 8v26", kind.color, 4.);
+        cr.set_dash(&[], 0.);
+    } else {
+        stroke("M20 23h25M20 29h20", edge, 2.);
+    }
+    if label.is_empty() {
+        return;
+    }
+    let c = rgb(kind.color);
+    cr.new_path();
+    path(cr, "M10 36h36a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H10a3 3 0 0 1-3-3V39a3 3 0 0 1 3-3z");
+    cr.set_source_rgb(c[0], c[1], c[2]);
+    let _ = cr.fill();
+    cr.select_font_face("sans-serif", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
+    cr.set_font_size(12.);
+    if let Ok(t) = cr.text_extents(label) {
+        if t.width() > 36. {
+            cr.set_font_size(12. * 36. / t.width());
+        }
+    }
+    if let Ok(t) = cr.text_extents(label) {
+        cr.move_to(28. - t.width() / 2. - t.x_bearing(), 44. - t.height() / 2. - t.y_bearing());
+        cr.set_source_rgb(1., 1., 1.);
+        let _ = cr.show_text(label);
+    }
+}
+
+type Key = (String, u32, u32);
+thread_local!(static CACHE: RefCell<HashMap<Key, gdk::Texture>> = RefCell::new(HashMap::new()));
+fn cached(k: Key, make: impl FnOnce() -> Option<gdk::Texture>) -> Option<gdk::Texture> {
+    if let Some(t) = CACHE.with_borrow(|c| c.get(&k).cloned()) {
+        return Some(t);
+    }
+    let t = make()?;
+    CACHE.with_borrow_mut(|c| {
+        if c.len() > 600 {
+            c.clear();
+        }
+        c.insert(k, t.clone())
+    });
+    Some(t)
+}
+/// Forget drawn icons, after a change of colours.
+pub fn reset() {
+    CACHE.with_borrow_mut(|c| c.clear());
+}
+fn px(w: &impl IsA<gtk::Widget>) -> f64 {
+    w.native().and_then(|n| n.surface()).map_or(w.scale_factor() as f64, |s| s.scale())
+}
+
+mod imp {
+    use super::*;
+
+    #[derive(Default)]
+    pub struct Glyph {
+        pub name: RefCell<String>,
+        pub size: Cell<i32>,
+    }
+    #[glib::object_subclass]
+    impl ObjectSubclass for Glyph {
+        const NAME: &'static str = "KlasorGlyph";
+        type Type = super::Glyph;
+        type ParentType = gtk::Widget;
+        fn class_init(k: &mut Self::Class) {
+            k.set_css_name("glyph");
+            k.set_accessible_role(gtk::AccessibleRole::Presentation);
+        }
+    }
+    impl ObjectImpl for Glyph {}
+    impl WidgetImpl for Glyph {
+        fn measure(&self, _: gtk::Orientation, _: i32) -> (i32, i32, i32, i32) {
+            (self.size.get(), self.size.get(), -1, -1)
+        }
+        fn snapshot(&self, s: &gtk::Snapshot) {
+            let (w, z) = (self.obj(), self.size.get() as f64);
+            let (c, scale, name) = (w.color(), px(&*w), self.name.borrow());
+            let argb = [c.alpha(), c.red(), c.green(), c.blue()].iter().fold(0u32, |a, v| a << 8 | (v * 255.).round() as u32);
+            let t = cached((format!("-{name}"), argb, (z * scale * 100.) as u32), || {
+                surface(z, z, scale, |cr| {
+                    cr.scale(z / 24., z / 24.);
+                    path(cr, line(&name));
+                    cr.set_source_rgba(c.red() as f64, c.green() as f64, c.blue() as f64, c.alpha() as f64);
+                    cr.set_line_width(1.8);
+                    cr.set_line_cap(cairo::LineCap::Round);
+                    cr.set_line_join(cairo::LineJoin::Round);
+                    let _ = cr.stroke();
+                })
+            });
+            if let Some(t) = t {
+                let (x, y) = ((w.width() as f64 - z) / 2., (w.height() as f64 - z) / 2.);
+                s.append_texture(&t, &graphene::Rect::new(x as f32, y as f32, t.width() as f32 / scale as f32, t.height() as f32 / scale as f32));
+            }
+        }
+    }
+
+    #[derive(Default)]
+    pub struct FileIcon {
+        pub size: Cell<i32>,
+        pub dir: Cell<bool>,
+        pub what: RefCell<Option<(Kind, String)>>,
+        pub thumb: RefCell<Option<gdk::Texture>>,
+        pub app: RefCell<Option<gio::Icon>>,
+    }
+    #[glib::object_subclass]
+    impl ObjectSubclass for FileIcon {
+        const NAME: &'static str = "KlasorFileIcon";
+        type Type = super::FileIcon;
+        type ParentType = gtk::Widget;
+        fn class_init(k: &mut Self::Class) {
+            k.set_css_name("fileicon");
+            k.set_accessible_role(gtk::AccessibleRole::Presentation);
+        }
+    }
+    impl ObjectImpl for FileIcon {}
+    impl WidgetImpl for FileIcon {
+        fn measure(&self, _: gtk::Orientation, _: i32) -> (i32, i32, i32, i32) {
+            (self.size.get(), self.size.get(), -1, -1)
+        }
+        fn snapshot(&self, s: &gtk::Snapshot) {
+            let (w, z) = (self.obj(), self.size.get() as f64);
+            let (x, y) = ((w.width() as f64 - z) / 2., (w.height() as f64 - z) / 2.);
+            if let Some(t) = &*self.thumb.borrow() {
+                // fitted, never enlarged
+                let (tw, th) = (t.width() as f64, t.height() as f64);
+                let k = (z / tw).min(z / th).min(1.);
+                let (tw, th) = (tw * k, th * k);
+                let r = graphene::Rect::new((x + (z - tw) / 2.) as f32, (y + (z - th) / 2.) as f32, tw as f32, th as f32);
+                s.push_rounded_clip(&gsk::RoundedRect::from_rect(r, if z > 40. { 4. } else { 2. }));
+                s.append_scaled_texture(t, gsk::ScalingFilter::Trilinear, &r);
+                s.pop();
+                return;
+            }
+            let scale = px(&*w);
+            if let Some(i) = &*self.app.borrow() {
+                let p = gtk::IconTheme::for_display(&w.display()).lookup_by_gicon(i, z as i32, scale.ceil() as i32, w.direction(), gtk::IconLookupFlags::empty());
+                s.save();
+                s.translate(&graphene::Point::new(x as f32, y as f32));
+                p.snapshot(s, z, z);
+                s.restore();
+                return;
+            }
+            let what = self.what.borrow();
+            let key = match &*what {
+                _ if self.dir.get() => "/".to_string(),
+                Some((k, l)) => format!("{}{l}", k.key),
+                None => return,
+            };
+            let t = cached((key, 0, (z * scale * 100.) as u32), || {
+                surface(z, z, scale, |cr| {
+                    cr.scale(z / 64., z / 64.);
+                    match &*what {
+                        Some((k, l)) if !self.dir.get() => draw_file(cr, *k, l),
+                        _ => draw_folder(cr),
+                    }
+                })
+            });
+            if let Some(t) = t {
+                s.append_texture(&t, &graphene::Rect::new(x as f32, y as f32, t.width() as f32 / scale as f32, t.height() as f32 / scale as f32));
+            }
+        }
+    }
+}
+
+glib::wrapper! {
+    pub struct Glyph(ObjectSubclass<imp::Glyph>) @extends gtk::Widget, @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
+}
+impl Glyph {
+    pub fn new(name: &str) -> Self {
+        Self::sized(name, 20)
+    }
+    pub fn sized(name: &str, size: i32) -> Self {
+        let g: Self = glib::Object::new();
+        g.imp().name.replace(name.into());
+        g.imp().size.set(size);
+        g.set_valign(gtk::Align::Center);
+        g
+    }
+}
+glib::wrapper! {
+    pub struct FileIcon(ObjectSubclass<imp::FileIcon>) @extends gtk::Widget, @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
+}
+impl FileIcon {
+    pub fn new(size: i32) -> Self {
+        let g: Self = glib::Object::new();
+        g.imp().size.set(size);
+        g.set_valign(gtk::Align::Center);
+        g.set_halign(gtk::Align::Center);
+        g
+    }
+    pub fn size(&self) -> i32 {
+        self.imp().size.get()
+    }
+    pub fn set_size(&self, z: i32) {
+        self.imp().size.set(z);
+        self.queue_resize();
+    }
+    pub fn set_dir(&self) {
+        let i = self.imp();
+        i.dir.set(true);
+        i.thumb.take();
+        i.app.take();
+        self.queue_draw();
+    }
+    pub fn set_file(&self, ext: &str, app: Option<gio::Icon>) {
+        let i = self.imp();
+        i.dir.set(false);
+        i.thumb.take();
+        i.app.replace(app);
+        let label: String = ext.to_uppercase().chars().filter(|c| c.is_ascii_alphanumeric()).take(4).collect();
+        i.what.replace(Some((crate::format::kind(ext), label)));
+        self.queue_draw();
+    }
+    pub fn set_thumb(&self, t: gdk::Texture) {
+        self.imp().thumb.replace(Some(t));
+        self.queue_draw();
+    }
+}

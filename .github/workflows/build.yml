@@ -1,0 +1,47 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    # Ubuntu 24.04 has the oldest GTK that Klasor supports (4.14).
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev desktop-file-utils appstream
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+      - run: desktop-file-validate data/*.desktop && appstreamcli validate --no-net data/*.metainfo.xml
+      - name: Build the .deb package
+        run: |
+          cargo install cargo-deb --locked
+          cargo deb --no-build --locked
+          echo "DEB=$(ls target/debian/*.deb)" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: klasor-deb
+          path: ${{ env.DEB }}
+      # A new version number in Cargo.toml on main publishes a release.
+      - name: Check for a new version
+        if: github.event_name == 'push'
+        run: |
+          v=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          if ! git ls-remote --exit-code --tags origin "refs/tags/v$v" >/dev/null; then
+            echo "NEW_TAG=v$v" >> "$GITHUB_ENV"
+          fi
+      - name: Publish release
+        if: env.NEW_TAG != ''
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.NEW_TAG }}
+          name: Klasor ${{ env.NEW_TAG }}
+          target_commitish: ${{ github.sha }}
+          files: ${{ env.DEB }}
+          generate_release_notes: true

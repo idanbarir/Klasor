@@ -1,0 +1,125 @@
+.klasor *{outline:none;}
+.klasor *:drop(active){box-shadow:none;border-color:transparent;}
+window.klasor{background:@k_bg;color:@k_ink;}
+window.klasor.csd{border-radius:12px;}
+.klasor button{background:none;border:none;box-shadow:none;outline-offset:-2px;border-radius:8px;padding:6px 9px;min-height:22px;min-width:0;color:inherit;font-weight:normal;text-shadow:none;-gtk-icon-shadow:none;transition:none;}
+.klasor button:disabled{opacity:.4;background:none;}
+.klasor button:focus-visible,.klasor .siderow:focus-visible,.klasor switch:focus-visible,.klasor scale:focus-visible>trough,.klasor columnview>listview>row:focus-visible,.klasor gridview>child:focus-visible{outline:2px solid @k_acc;outline-offset:-2px;}
+.dim{color:@k_dim;}.bold{font-weight:600;}.title{font-size:1.2em;font-weight:700;}
+.strip{background:@k_chrome;padding:7px 8px 0;border-radius:12px 12px 0 0;min-height:42px;box-shadow:none;border:none;}
+.maximized .strip,.fullscreen .strip,.tiled .strip{border-radius:0;}
+.klasor windowcontrols button{padding:4px;min-width:26px;min-height:26px;border-radius:50%;margin:0 1px 5px;}
+.klasor windowcontrols button:hover{background:@k_sel;}
+.tab{border-radius:9px 9px 0 0;color:@k_dim;padding:0 5px 0 4px;}
+.tab:hover{background:alpha(@k_bar,.5);}
+.tab.on{background:@k_bar;color:@k_ink;font-weight:600;}
+.klasor .tab button{padding:8px 7px;}
+.klasor .tab button.x{padding:4px;min-height:0;border-radius:6px;}
+.klasor .tab button.x:hover,.klasor .plus:hover{background:@k_sel;}
+.klasor .plus{margin-bottom:4px;padding:6px 8px;}
+.nav{background:@k_bar;padding:8px 10px;}
+.klasor .nav button:hover,.klasor .act button:hover{background:@k_sel;}
+.field{background:@k_bg;border:1px solid @k_line;border-radius:9px;min-height:36px;padding:0 5px;}
+.field:focus-within{border-color:@k_acc;}
+.klasor entry,.klasor entry:focus-within{background:none;border:none;box-shadow:none;outline:none;color:@k_ink;min-height:30px;padding:0 5px;caret-color:@k_acc;}
+.klasor entry>text>placeholder{color:@k_dim;}
+.klasor entry selection{background:@k_sel;color:@k_ink;}
+.klasor .field button{padding:4px 8px;}.klasor .field button:hover{background:@k_hov;}
+.act{background:@k_bar;padding:0 10px 7px;border-bottom:1px solid @k_line;}
+.klasor button.on{background:@k_sel;}
+.vsep{background:@k_line;min-width:1px;margin:6px 6px;}
+.hsep{background:@k_line;min-height:1px;margin:5px 8px;}
+.side{background:@k_bar;border:none;}
+.sidebox{padding:8px;}
+.sidehead{padding:4px 2px 2px 10px;margin-top:8px;color:@k_dim;font-weight:600;}
+.sidehead:dir(rtl){padding:4px 10px 2px 2px;}
+.sidehead:first-child{margin-top:0;}
+.klasor .sidehead button{padding:3px;min-height:0;color:@k_acc;}
+.klasor .sidehead button:hover{background:@k_sel;}
+.siderow{padding:7px 10px;border-radius:8px;}
+.siderow glyph{color:@k_acc;}
+.siderow:hover{background:@k_hov;}
+.siderow.on{background:@k_sel;font-weight:600;}
+.siderow.over{background:@k_sel;}
+.sidehead.ins,.siderow.ins{box-shadow:0 -2px 0 0 @k_acc;border-radius:0;}
+.sidehead.insa,.siderow.insa{box-shadow:0 2px 0 0 @k_acc;border-radius:0;}
+.sidefoot{background:@k_bar;border-top:1px solid @k_line;padding:4px 8px;}
+.klasor .sidefoot button{padding:7px 10px;color:@k_dim;}
+.klasor .sidefoot button:hover{background:@k_hov;}
+.klasor progressbar{margin:1px 10px 5px;}
+.klasor progressbar trough{background:@k_line;border:none;border-radius:3px;min-height:5px;}
+.klasor progressbar progress{margin:0;background:@k_acc;border:none;border-radius:3px;min-height:5px;}
+.sideline{border:none;background:@k_line;min-width:1px;}
+.files{background:@k_bg;}
+.klasor columnview,.klasor gridview{background:@k_bg;color:@k_ink;}
+.klasor columnview{margin:0 8px;}
+.klasor columnview>listview{background:none;padding:4px 0 30px;}
+.klasor columnview>header{background:@k_bg;border-bottom:1px solid @k_line;padding:0;}
+.klasor columnview>header>button{padding:9px 10px;color:@k_dim;font-weight:600;border-radius:0;min-height:18px;border:none;}
+.klasor columnview>header>button:hover{color:@k_ink;background:@k_hov;}
+.klasor columnview>header>button sort-indicator{color:@k_acc;}
+.klasor columnview>listview>row{border-radius:8px;padding:0;border:1px solid transparent;transition:none;background:none;}
+.klasor columnview>listview>row>cell{padding:0;border:none;}
+.klasor columnview>listview>row:hover{background:@k_hov;}
+.klasor columnview>listview>row:selected{background:@k_sel;color:@k_ink;}
+.namecell{padding:4px 8px;}.cell{padding:0 10px;color:@k_dim;}
+.klasor gridview{padding:10px;}
+.klasor gridview>child{border-radius:8px;padding:0;margin:2px;border:1px solid transparent;transition:none;background:none;}
+.klasor gridview>child:hover{background:@k_hov;}
+.klasor gridview>child:selected{background:@k_sel;color:@k_ink;}
+.klasor gridview box{margin:0;border-radius:0;}
+.klasor gridview>child>box.tile{padding:9px 5px 7px;}
+.klasor gridview>child>box.lrow{padding:5px 8px;}
+.klasor rubberband{background:alpha(@k_acc,.18);border:1px solid @k_acc;border-radius:2px;}
+.klasor scrolledwindow undershoot,.klasor scrolledwindow overshoot{background:none;box-shadow:none;}
+.klasor scrollbar{background:none;border:none;}
+.klasor scrollbar slider{background:alpha(@k_dim,.55);}
+.klasor scrollbar slider:hover{background:@k_dim;}
+.info{background:@k_bar;padding:16px;}
+.pv{background:@k_bg;border-radius:10px;min-height:170px;}
+.klasor button.lk{color:@k_acc;font-weight:600;padding:6px 0;text-decoration:underline;}
+.stat{background:@k_bar;border-top:1px solid @k_line;color:@k_dim;padding:3px 14px;min-height:28px;border-radius:0 0 12px 12px;}
+.maximized .stat,.fullscreen .stat,.tiled .stat{border-radius:0;}
+.klasor scale{padding:0;min-width:120px;}
+.klasor scale trough{background:@k_line;border:none;min-height:5px;border-radius:3px;}
+.klasor scale highlight{margin:0;background:@k_acc;border:none;min-height:5px;border-radius:3px;}
+.klasor scale slider{background:@k_acc;border:none;box-shadow:none;min-width:15px;min-height:15px;margin:-5px;border-radius:50%;}
+.toast{background:@k_ink;color:@k_bg;border-radius:10px;padding:9px 16px;}
+.klasor popover{background:none;border:none;box-shadow:none;padding:0;}
+.klasor popover>contents{background:@k_bg;color:@k_ink;border:1px solid @k_line;border-radius:12px;padding:6px;box-shadow:0 6px 20px rgba(0,0,0,.25);}
+.klasor .mi{padding:6px 10px;}
+.klasor .mi:hover,.klasor .mi:focus{background:@k_sel;}
+.klasor headerbar{background:@k_bar;border:none;border-bottom:1px solid @k_line;box-shadow:none;min-height:46px;}
+.klasor headerbar .title{font-size:1.1em;padding:0 6px;}
+.klasor .bt button{background:@k_hov;font-weight:600;padding:8px 16px;border:1px solid @k_line;}
+.klasor .bt button:hover{background:@k_sel;}
+.klasor .bt button.go{background:@k_acc;color:@k_onacc;border-color:@k_acc;}
+.klasor button.seg{border:1px solid @k_line;padding:8px 15px;}
+.klasor button.seg:hover{background:@k_hov;}
+.klasor button.seg.on{background:@k_sel;border-color:@k_acc;font-weight:600;}
+.setnav{background:@k_bar;padding:10px 8px;}
+.klasor .setnav button{padding:9px 12px;}
+.klasor .setnav button:hover{background:@k_hov;}.klasor .setnav button.on{background:@k_sel;font-weight:600;}
+.setrow{border-bottom:1px solid @k_line;min-height:44px;}
+.klasor switch{background:@k_line;border:none;border-radius:14px;box-shadow:none;}
+.klasor switch:checked{background:@k_acc;}
+.klasor switch slider{background:#fff;border:none;box-shadow:none;border-radius:50%;margin:2px;min-width:20px;min-height:20px;}
+.klasor checkbutton check,.klasor checkbutton radio{background:@k_bg;border:1px solid @k_dim;box-shadow:none;color:@k_onacc;-gtk-icon-size:14px;min-width:16px;min-height:16px;}
+.klasor checkbutton check:checked,.klasor checkbutton radio:checked{background:@k_acc;border-color:@k_acc;}
+.klasor checkbutton{padding:4px 6px;border-radius:8px;}
+.klasor dropdown>button{border:1px solid @k_line;background:@k_bg;padding:7px 10px;}
+.klasor dropdown popover listview{background:none;color:@k_ink;}
+.klasor dropdown popover listview>row{border-radius:8px;padding:6px 8px;}
+.klasor dropdown popover listview>row:hover,.klasor dropdown popover listview>row:selected{background:@k_sel;color:@k_ink;}
+.klasor button.pal{padding:4px;}
+.klasor button.pal:hover{background:@k_hov;}
+.klasor button.pal .chip{border-radius:9px;}
+.klasor button.pal.on .chip{box-shadow:0 0 0 3px @k_acc;}
+.klasor button.sw{min-width:36px;min-height:36px;padding:0;border-radius:50%;border:2px solid @k_bg;}
+.klasor button.sw.on{box-shadow:0 0 0 3px @k_ink;}
+.klasor button.sw-none{background:@k_line;}
+.klasor checkbutton label{margin:0 6px;}
+.framed{border:1px solid @k_line;border-radius:10px;background:@k_bg;}
+.framed list,.framed listview{background:none;}
+.klasor row{border-radius:8px;color:@k_ink;}
+.klasor row:hover{background:@k_hov;}.klasor row:selected{background:@k_sel;color:@k_ink;}

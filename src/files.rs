@@ -1,0 +1,211 @@
+//! Reading folders. Everything here runs on worker threads and only reads.
+
+use crate::format;
+use gtk::glib;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Debug)]
+pub struct Entry {
+    pub path: PathBuf,
+    pub name: String,
+    pub is_dir: bool,
+    pub is_link: bool,
+    pub size: u64,
+    pub mtime: i64,
+    /// Folder it was found in, for search results.
+    pub found_in: Option<String>,
+    pub key: glib::FilenameCollationKey,
+}
+impl Entry {
+    pub fn same(&self, o: &Entry) -> bool {
+        self.path == o.path && self.size == o.size && self.mtime == o.mtime && self.is_dir == o.is_dir
+    }
+    pub fn ext(&self) -> String {
+        if self.is_dir { String::new() } else { format::ext(&self.name) }
+    }
+    pub fn hidden(&self) -> bool {
+        self.name.starts_with('.')
+    }
+    fn stat(&mut self) {
+        // follows links, so a link to a folder opens as a folder
+        if let Ok(m) = std::fs::metadata(&self.path).or_else(|_| std::fs::symlink_metadata(&self.path)) {
+            self.is_dir = m.is_dir();
+            self.size = if m.is_dir() { 0 } else { m.len() };
+            self.mtime = m.mtime();
+        }
+    }
+    pub fn new(path: PathBuf) -> Entry {
+        let name = path.file_name().map_or("/".into(), |s| s.to_string_lossy().into_owned());
+        let is_link = path.is_symlink();
+        let mut e = Entry { key: glib::FilenameCollationKey::from(name.as_str()), name, path, is_dir: false, is_link, size: 0, mtime: 0, found_in: None };
+        e.stat();
+        e
+    }
+}
+
+#[derive(Debug)]
+pub enum Loaded {
+    /// Names only: the folder is slow, so show what is known already.
+    Names(Vec<Entry>),
+    Full(Vec<Entry>),
+    Denied,
+    Gone,
+}
+
+pub fn load(dir: &Path, stop: &AtomicBool, send: impl Fn(Loaded)) {
+    let rd = match std::fs::read_dir(dir) {
+        Ok(r) => r,
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return send(Loaded::Denied),
+        Err(_) => return send(Loaded::Gone),
+    };
+    let mut v = Vec::new();
+    for d in rd.flatten() {
+        let name = d.file_name().to_string_lossy().into_owned();
+        let t = d.file_type().ok();
+        v.push(Entry { key: glib::FilenameCollationKey::from(name.as_str()), name, path: d.path(), is_dir: t.is_some_and(|t| t.is_dir()), is_link: t.is_some_and(|t| t.is_symlink()), size: 0, mtime: 0, found_in: None });
+    }
+    let (start, mut early) = (Instant::now(), false);
+    for i in 0..v.len() {
+        if stop.load(Ordering::Relaxed) {
+            return;
+        }
+        if !early && start.elapsed() > Duration::from_millis(150) {
+            early = true;
+            send(Loaded::Names(v.clone()));
+        }
+        v[i].stat();
+    }
+    send(Loaded::Full(v));
+}
+
+pub const MAX_FOUND: usize = 5000;
+/// Looks for names containing `q` under `dir`, sending results in batches.
+pub fn search(dir: &Path, q: &str, hidden: bool, stop: &AtomicBool, send: impl Fn(Vec<Entry>)) {
+    let q = q.to_lowercase();
+    let (mut todo, mut batch, mut n, mut last) = (std::collections::VecDeque::from([dir.to_path_buf()]), vec![], 0, Instant::now());
+    while let Some(d) = todo.pop_front() {
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        for f in rd.flatten() {
+            if stop.load(Ordering::Relaxed) || n >= MAX_FOUND {
+                return send(batch);
+            }
+            let name = f.file_name().to_string_lossy().into_owned();
+            if !hidden && name.starts_with('.') {
+                continue;
+            }
+            // links are not followed: they can lead round in circles
+            if f.file_type().is_ok_and(|t| t.is_dir()) {
+                todo.push_back(f.path());
+            }
+            if name.to_lowercase().contains(&q) {
+                let mut e = Entry::new(f.path());
+                e.found_in = Some(d.file_name().map_or("/".into(), |s| s.to_string_lossy().into_owned()));
+                batch.push(e);
+                n += 1;
+            }
+        }
+        if !batch.is_empty() && last.elapsed() > Duration::from_millis(120) {
+            send(std::mem::take(&mut batch));
+            last = Instant::now();
+        }
+    }
+    send(batch);
+}
+
+pub fn sort(v: &mut [Entry], by: &str, desc: bool, dirs_first: bool) {
+    // for whole folders the kind text only matters by name, so extension order is enough
+    v.sort_by(|a, b| {
+        let first = if dirs_first { b.is_dir.cmp(&a.is_dir) } else { std::cmp::Ordering::Equal };
+        let o = match by {
+            "modified" => a.mtime.cmp(&b.mtime),
+            "size" => a.size.cmp(&b.size),
+            "type" => {
+                let k = |e: &Entry| if e.is_dir { crate::i18n::tr("k_folder") } else { crate::i18n::tr(format::kind(&e.ext()).key) };
+                k(a).cmp(k(b)).then_with(|| a.ext().cmp(&b.ext()))
+            }
+            _ => a.key.cmp(&b.key),
+        };
+        first.then(if desc { o.reverse() } else { o }).then_with(|| a.key.cmp(&b.key))
+    });
+}
+
+pub fn count(dir: &Path, hidden: bool) -> Option<usize> {
+    Some(std::fs::read_dir(dir).ok()?.flatten().filter(|f| hidden || !f.file_name().to_string_lossy().starts_with('.')).count())
+}
+/// Size and number of files below a folder; `None` when stopped.
+pub fn tree_size(dir: &Path, stop: &AtomicBool) -> Option<(u64, usize)> {
+    let (mut todo, mut size, mut n) = (vec![dir.to_path_buf()], 0, 0);
+    while let Some(d) = todo.pop() {
+        for f in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            if stop.load(Ordering::Relaxed) {
+                return None;
+            }
+            match f.file_type() {
+                Ok(t) if t.is_dir() => todo.push(f.path()),
+                Ok(t) if t.is_file() => {
+                    size += f.metadata().map_or(0, |m| m.len());
+                    n += 1;
+                }
+                _ => {}
+            }
+        }
+    }
+    Some((size, n))
+}
+pub type Stop = Arc<AtomicBool>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    fn names(v: &[Entry]) -> Vec<&str> {
+        v.iter().map(|e| e.name.as_str()).collect()
+    }
+    fn all(d: &Path) -> Vec<Entry> {
+        let out = std::cell::RefCell::new(vec![]);
+        load(d, &AtomicBool::new(false), |l| if let Loaded::Full(v) = l { *out.borrow_mut() = v });
+        out.into_inner()
+    }
+    #[test]
+    fn loads_and_sorts() {
+        let t = tempfile::tempdir().unwrap();
+        for (n, s) in [("img10.txt", 5), ("img9.txt", 50), ("א.txt", 1)] {
+            fs::write(t.path().join(n), vec![0; s]).unwrap();
+        }
+        fs::create_dir(t.path().join("zz")).unwrap();
+        std::os::unix::fs::symlink(t.path().join("zz"), t.path().join("link")).unwrap();
+        std::os::unix::fs::symlink("/nowhere", t.path().join("broken")).unwrap();
+        let mut v = all(t.path());
+        assert_eq!(v.len(), 6);
+        sort(&mut v, "name", false, true);
+        assert_eq!(&names(&v)[..2], ["link", "zz"]);
+        assert!(v[0].is_dir && v[0].is_link);
+        let n = names(&v);
+        assert!(n.iter().position(|x| *x == "img9.txt") < n.iter().position(|x| *x == "img10.txt"));
+        sort(&mut v, "size", true, true);
+        assert_eq!(v[2].name, "img9.txt");
+        assert_eq!(v[0].name, "link", "folders stay first when reversed");
+    }
+    #[test]
+    fn missing_and_search() {
+        let t = tempfile::tempdir().unwrap();
+        load(&t.path().join("x"), &AtomicBool::new(false), |l| assert!(matches!(l, Loaded::Gone)));
+        fs::create_dir_all(t.path().join("a/b/.c")).unwrap();
+        fs::write(t.path().join("a/b/Report.PDF"), "x").unwrap();
+        fs::write(t.path().join("a/b/.c/report2"), "x").unwrap();
+        std::os::unix::fs::symlink(t.path(), t.path().join("a/loop")).unwrap();
+        let run = |h| {
+            let o = std::cell::RefCell::new(vec![]);
+            search(t.path(), "report", h, &AtomicBool::new(false), |b| o.borrow_mut().extend(b));
+            o.into_inner()
+        };
+        assert_eq!(names(&run(false)), ["Report.PDF"]);
+        assert_eq!(run(false)[0].found_in.as_deref(), Some("b"));
+        assert_eq!(run(true).len(), 2);
+        assert_eq!(tree_size(t.path(), &AtomicBool::new(false)), Some((2, 2)));
+    }
+}

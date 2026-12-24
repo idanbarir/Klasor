@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Klasor
+GenericName=File Manager
+GenericName[he]=מנהל קבצים
+Comment=Browse and open your files
+Comment[he]=עיון בקבצים ופתיחתם
+Exec=klasor %U
+Icon=io.github.idanbarir.Klasor
+Terminal=false
+Categories=GTK;System;FileTools;FileManager;
+Keywords=files;folder;explorer;manager;קבצים;תיקיות;
+StartupNotify=true
+DBusActivatable=false

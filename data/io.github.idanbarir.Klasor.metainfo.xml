@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.idanbarir.Klasor</id>
+  <name>Klasor</name>
+  <summary>A clear, fast and familiar file manager</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <developer id="io.github.idanbarir"><name>Idan Barir</name></developer>
+  <description>
+    <p>Klasor is a file manager that needs no getting used to: tabs, three views, an information panel and a sidebar you arrange yourself, with your own lists, names and colors.</p>
+    <p>This early version shows and opens files. It cannot change, move or delete them.</p>
+  </description>
+  <launchable type="desktop-id">io.github.idanbarir.Klasor.desktop</launchable>
+  <url type="homepage">https://github.com/idanbarir/Klasor</url>
+  <url type="bugtracker">https://github.com/idanbarir/Klasor/issues</url>
+  <content_rating type="oars-1.1"/>
+  <releases><release version="0.1.0" date="2026-12-24"/></releases>
+</component>

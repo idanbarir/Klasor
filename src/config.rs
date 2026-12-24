@@ -1,0 +1,220 @@
+//! Settings and the sidebar, kept in ~/.config/klasor/settings.json.
+//! This is the only module that writes to disk.
+
+use gtk::glib;
+use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+#[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
+#[serde(default)]
+pub struct View {
+    pub view: String,
+    pub zoom: i32,
+    pub sort: String,
+    pub desc: bool,
+}
+impl Default for View {
+    fn default() -> Self {
+        View { view: "details".into(), zoom: 64, sort: "name".into(), desc: false }
+    }
+}
+
+/// One sidebar line: a heading (`heading` is set), a built-in place (`id`)
+/// or a folder (`path`). A list is a heading and everything up to the next.
+#[derive(Clone, Serialize, Deserialize, Default, PartialEq, Debug)]
+#[serde(default)]
+pub struct Side {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub heading: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    /// For headings: keep the colour off the heading / off the icons.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub plain_heading: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub plain_icons: bool,
+}
+impl Side {
+    pub fn head(key: &str) -> Self {
+        Side { heading: Some(key.into()), ..Default::default() }
+    }
+    pub fn place(id: &str) -> Self {
+        Side { id: Some(id.into()), ..Default::default() }
+    }
+    pub fn folder(p: PathBuf) -> Self {
+        Side { path: Some(p), ..Default::default() }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug)]
+#[serde(default)]
+pub struct Config {
+    pub lang: String,
+    pub mode: String,
+    pub palette: String,
+    pub text: i32,
+    pub date: String,
+    pub icons: String,
+    pub click: String,
+    pub terminal: String,
+    pub info: bool,
+    pub default_view: String,
+    pub per_folder: bool,
+    pub dirs_first: bool,
+    pub hidden: bool,
+    pub ext: bool,
+    pub columns: BTreeMap<String, bool>,
+    pub widths: BTreeMap<String, i32>,
+    pub menu_icons: bool,
+    pub menu_keys: bool,
+    pub menu: BTreeMap<String, bool>,
+    pub views: BTreeMap<String, View>,
+    pub side: Vec<Side>,
+    pub size: (i32, i32),
+    pub maximized: bool,
+}
+impl Default for Config {
+    fn default() -> Self {
+        let on = |v: &[(&str, bool)]| v.iter().map(|(k, b)| (k.to_string(), *b)).collect();
+        Config {
+            lang: "en".into(),
+            mode: "auto".into(),
+            palette: "gray".into(),
+            text: 15,
+            date: "dmy".into(),
+            icons: "label".into(),
+            click: "double".into(),
+            terminal: "auto".into(),
+            info: true,
+            default_view: "details".into(),
+            per_folder: true,
+            dirs_first: true,
+            hidden: false,
+            ext: true,
+            columns: on(&[("modified", true), ("type", true), ("size", true), ("details", false)]),
+            widths: BTreeMap::new(),
+            menu_icons: true,
+            menu_keys: true,
+            menu: BTreeMap::new(),
+            views: BTreeMap::new(),
+            side: default_side(),
+            size: (1180, 760),
+            maximized: false,
+        }
+    }
+}
+impl Config {
+    pub fn column(&self, k: &str) -> bool {
+        self.columns.get(k).copied().unwrap_or(false)
+    }
+    pub fn menu_has(&self, k: &str) -> bool {
+        self.menu.get(k).copied().unwrap_or(true)
+    }
+}
+
+pub fn default_side() -> Vec<Side> {
+    let mut v = vec![Side::head("my"), Side::head("places")];
+    v.extend(["home", "desktop", "documents", "downloads", "pictures", "music", "videos"].map(Side::place));
+    v.push(Side::head("drives"));
+    v.extend(["disk", "mounts", "trash"].map(Side::place));
+    v
+}
+
+/// End of the list whose heading is at `k`.
+pub fn list_end(s: &[Side], k: usize) -> usize {
+    (k + 1..s.len()).find(|&i| s[i].heading.is_some()).unwrap_or(s.len())
+}
+/// Moves the whole list headed at `k` so that it starts where `at` is now.
+pub fn move_list(s: &mut Vec<Side>, k: usize, at: usize) {
+    let e = list_end(s, k);
+    if at >= k && at <= e {
+        return;
+    }
+    let block: Vec<_> = s.drain(k..e).collect();
+    let at = if at > k { at - block.len() } else { at };
+    s.splice(at..at, block);
+}
+/// Moves one entry so that it sits before what is now at `at`.
+pub fn move_entry(s: &mut Vec<Side>, k: usize, at: usize) {
+    let x = s.remove(k);
+    s.insert(if at > k { at - 1 } else { at }, x);
+}
+
+thread_local!(static CFG: RefCell<Config> = RefCell::new(load()));
+
+fn file() -> PathBuf {
+    glib::user_config_dir().join("klasor").join("settings.json")
+}
+fn load() -> Config {
+    let f = file();
+    let Ok(s) = std::fs::read_to_string(&f) else { return Config::default() };
+    serde_json::from_str(&s).unwrap_or_else(|e| {
+        eprintln!("klasor: {} is damaged ({e}); keeping a copy and starting fresh", f.display());
+        let _ = std::fs::copy(&f, f.with_extension("damaged.json"));
+        Config::default()
+    })
+}
+pub fn get<R>(f: impl FnOnce(&Config) -> R) -> R {
+    CFG.with_borrow(f)
+}
+pub fn set<R>(f: impl FnOnce(&mut Config) -> R) -> R {
+    let r = CFG.with_borrow_mut(f);
+    save();
+    r
+}
+fn save() {
+    let s = get(|c| serde_json::to_string_pretty(c).unwrap());
+    let f = file();
+    // written beside the old file and swapped in, so a crash cannot leave half a file
+    let tmp = f.with_extension("tmp");
+    let r = std::fs::create_dir_all(f.parent().unwrap()).and_then(|_| std::fs::write(&tmp, s)).and_then(|_| std::fs::rename(&tmp, &f));
+    if let Err(e) = r {
+        eprintln!("klasor: could not save settings: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn ids(s: &[Side]) -> String {
+        s.iter().map(|x| x.heading.clone().map(|h| h.to_uppercase()).or(x.id.clone()).unwrap_or("?".into())).collect::<Vec<_>>().join(" ")
+    }
+    fn sample() -> Vec<Side> {
+        vec![Side::head("a"), Side::place("1"), Side::place("2"), Side::head("b"), Side::place("3"), Side::head("c")]
+    }
+    #[test]
+    fn lists_move_as_a_block() {
+        let mut s = sample();
+        move_list(&mut s, 0, 5);
+        assert_eq!(ids(&s), "B 3 A 1 2 C");
+        move_list(&mut s, 2, 0);
+        assert_eq!(ids(&s), "A 1 2 B 3 C");
+        move_list(&mut s, 0, 6);
+        assert_eq!(ids(&s), "B 3 C A 1 2");
+        move_list(&mut s, 3, 4);
+        assert_eq!(ids(&s), "B 3 C A 1 2");
+    }
+    #[test]
+    fn entries_move_anywhere() {
+        let mut s = sample();
+        move_entry(&mut s, 1, 5);
+        assert_eq!(ids(&s), "A 2 B 3 1 C");
+        move_entry(&mut s, 4, 0);
+        assert_eq!(ids(&s), "1 A 2 B 3 C");
+        move_entry(&mut s, 0, 6);
+        assert_eq!(ids(&s), "A 2 B 3 C 1");
+    }
+    #[test]
+    fn old_or_partial_settings_still_load() {
+        let c: Config = serde_json::from_str(r#"{"lang":"he","unknown":1,"side":[{"heading":"x"}]}"#).unwrap();
+        assert_eq!((c.lang.as_str(), c.text, c.side.len()), ("he", 15, 1));
+    }
+}

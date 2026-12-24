@@ -1,0 +1,549 @@
+//! Settings, properties, and the small questions.
+
+use crate::config::{self, list_end, Side};
+use crate::files::{self, Entry};
+use crate::i18n::{self, tr, trn};
+use crate::icons::FileIcon;
+use crate::ui::*;
+use crate::window::Win;
+use crate::{facts, format, sidebar, system, theme, thumbs};
+use gtk::prelude::*;
+use gtk::{gio, glib, pango};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+pub fn rename_side(w: &Rc<Win>, k: usize) {
+    let s = config::get(|c| c.side[k].clone());
+    let head = s.heading.is_some();
+    let d = Dialog::new(&w.window, tr(if head { "list_name" } else { "rename_side_title" }), 400);
+    if !head {
+        d.body.append(&css(wrap_label(tr("rename_side_note")), "dim"));
+    }
+    let e = gtk::Entry::new();
+    e.set_text(&sidebar::label_of(&s));
+    e.set_activates_default(true);
+    d.body.append(&field(&e));
+    let (w, e2) = (w.clone(), e.clone());
+    d.go(tr("save"), move || {
+        let t = e2.text().trim().to_string();
+        config::set(|c| {
+            let Some(s) = c.side.get_mut(k) else { return };
+            if s.heading.is_none() {
+                // an empty name goes back to the folder's own
+                s.label = (!t.is_empty()).then_some(t);
+            } else if !t.is_empty() && t != sidebar::label_of(s) {
+                s.heading = Some(t);
+            }
+        });
+        sidebar::fill(&w);
+    });
+    d.cancel();
+    d.window.present();
+    e.grab_focus();
+}
+pub fn new_list(w: &Rc<Win>, k: usize) {
+    let d = Dialog::new(&w.window, tr("list_name"), 400);
+    let e = gtk::Entry::new();
+    e.set_text(tr("new_list"));
+    e.set_activates_default(true);
+    d.body.append(&field(&e));
+    let (w, e2) = (w.clone(), e.clone());
+    d.go(tr("save"), move || {
+        let t = e2.text().trim().to_string();
+        if !t.is_empty() {
+            config::set(|c| c.side.insert(k.min(c.side.len()), Side::head(&t)));
+            sidebar::fill(&w);
+        }
+    });
+    d.cancel();
+    d.window.present();
+    e.grab_focus();
+}
+pub fn add_folder(w: &Rc<Win>, k: usize) {
+    let d = gtk::FileDialog::new();
+    d.set_title(tr("choose_folder"));
+    d.set_accept_label(Some(tr("add")));
+    d.set_initial_folder(Some(&gio::File::for_path(w.dir())));
+    let win = w.clone();
+    d.select_folder(Some(&w.window), gio::Cancellable::NONE, move |r| {
+        if let Some(p) = r.ok().and_then(|f| f.path()) {
+            config::set(|c| {
+                let at = list_end(&c.side, k.min(c.side.len() - 1));
+                c.side.insert(at, Side::folder(p));
+            });
+            sidebar::fill(&win);
+        }
+    });
+}
+pub fn color(w: &Rc<Win>, k: usize) {
+    let s = config::get(|c| c.side[k].clone());
+    let d = Dialog::new(&w.window, tr("color"), 420);
+    d.body.append(&css(name_label(&sidebar::label_of(&s)), "dim"));
+    let pick: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(s.color.clone()));
+    let row = hbox(8);
+    let all: Rc<RefCell<Vec<gtk::Button>>> = Rc::default();
+    for n in std::iter::once(None).chain(theme::HUES.iter().map(|h| Some(h.0))) {
+        let b = css(gtk::Button::new(), &format!("sw sw-{}", n.unwrap_or("none")));
+        let tip = tr(n.unwrap_or("no_color"));
+        b.set_tooltip_text(Some(tip));
+        describe(&b, tip);
+        if s.color.as_deref() == n {
+            b.add_css_class("on");
+        }
+        let (p, a) = (pick.clone(), all.clone());
+        b.connect_clicked(move |b| {
+            a.borrow().iter().for_each(|x| x.remove_css_class("on"));
+            b.add_css_class("on");
+            p.replace(n.map(Into::into));
+        });
+        all.borrow_mut().push(b.clone());
+        row.append(&b);
+    }
+    row.set_margin_top(8);
+    row.set_margin_bottom(8);
+    d.body.append(&row);
+    let ck = |key: &str, on: bool| {
+        let c = gtk::CheckButton::with_label(tr(key));
+        c.set_active(on);
+        c
+    };
+    let (a, b) = (ck("color_heading", !s.plain_heading), ck("color_icons", !s.plain_icons));
+    if s.heading.is_some() {
+        d.body.append(&a);
+        d.body.append(&b);
+    }
+    let w = w.clone();
+    d.go(tr("ok"), move || {
+        config::set(|c| {
+            if let Some(s) = c.side.get_mut(k) {
+                s.color = pick.borrow().clone();
+                s.plain_heading = !a.is_active();
+                s.plain_icons = !b.is_active();
+            }
+        });
+        sidebar::fill(&w);
+    });
+    d.cancel();
+    d.window.present();
+}
+
+pub fn open_with(w: &Rc<Win>, e: &Entry) {
+    let d = Dialog::new(&w.window, tr("open_with_title"), 460);
+    d.body.append(&css(name_label(&format::name(&e.name, false, true)), "dim"));
+    let ty = system::content_type(e);
+    let cur = system::default_app(e);
+    let mut good = gio::AppInfo::recommended_for_type(&ty);
+    if let Some(c) = &cur {
+        good.retain(|a| !a.equal(c));
+        good.insert(0, c.clone());
+    }
+    let mut rest: Vec<_> = gio::AppInfo::all().into_iter().filter(|a| a.should_show() && !good.iter().any(|g| g.equal(a))).collect();
+    rest.sort_by_key(|a| a.display_name().to_lowercase());
+    let list = gtk::ListBox::new();
+    let n = good.len();
+    let apps: Vec<_> = good.into_iter().chain(rest).collect();
+    for (i, a) in apps.iter().enumerate() {
+        let h = hbox(10);
+        h.set_margin_top(6);
+        h.set_margin_bottom(6);
+        h.set_margin_start(8);
+        h.set_margin_end(8);
+        let ic = gtk::Image::new();
+        ic.set_pixel_size(24);
+        if let Some(i) = a.icon() {
+            ic.set_from_gicon(&i);
+        }
+        h.append(&ic);
+        let l = name_label(&a.display_name());
+        l.set_hexpand(true);
+        h.append(&l);
+        if cur.as_ref().is_some_and(|c| c.equal(a)) {
+            h.append(&css(label(tr("default")), "dim small"));
+        }
+        list.append(&h);
+        let _ = i;
+    }
+    list.set_header_func(move |r, _| {
+        let key = match r.index() {
+            0 if n > 0 => "suggested",
+            i if i as usize == n => "all_apps",
+            _ => return,
+        };
+        let l = css(label(tr(key)), "dim small bold");
+        l.set_margin_top(8);
+        l.set_margin_start(8);
+        r.set_header(Some(&l));
+    });
+    list.select_row(list.row_at_index(0).as_ref());
+    let s = css(gtk::ScrolledWindow::new(), "framed");
+    s.set_min_content_height(300);
+    s.set_hscrollbar_policy(gtk::PolicyType::Never);
+    s.set_child(Some(&list));
+    d.body.append(&s);
+    let always = gtk::CheckButton::with_label(tr("always_use"));
+    d.body.append(&always);
+    let (win, p) = (w.clone(), e.path.clone());
+    d.go(tr("open"), move || {
+        let Some(a) = list.selected_row().and_then(|r| apps.get(r.index() as usize)) else { return };
+        if always.is_active() {
+            let _ = a.set_as_default_for_type(&ty);
+        }
+        if !system::launch(a, &[p.clone()], &WidgetExt::display(&win.window)) {
+            win.toast(&trn("open_failed", format::isolate(&a.display_name())));
+        }
+    });
+    d.cancel();
+    d.window.present();
+}
+
+/// Name, kind and facts of one entry, filled in as they are found out.
+/// Returns what to stop when the panel is no longer shown.
+pub fn describe_entry(into: &gtk::Box, e: &Entry, big: bool, scale: i32) -> Arc<AtomicBool> {
+    let stop = Arc::new(AtomicBool::new(false));
+    let ic = FileIcon::new(if big { 104 } else { 64 });
+    if e.is_dir { ic.set_dir() } else { ic.set_file(&e.ext(), None) }
+    if thumbs::wanted(e) {
+        let (i, e, px) = (ic.downgrade(), e.clone(), if big { 236 } else { 64 });
+        glib::spawn_future_local(async move {
+            if let (Some(t), Some(i)) = (thumbs::get(&e, px * scale).await, i.upgrade()) {
+                i.set_size(if big { 160 } else { 64 });
+                i.set_thumb(t);
+            }
+        });
+    }
+    let kind = tr(if e.is_dir { "k_folder" } else { format::kind(&e.ext()).key });
+    let raw = if e.path.parent().is_none() { system::title(&e.path) } else { system::place_of(&e.path).map(|p| tr(p).to_string()).unwrap_or(format::name(&e.name, e.is_dir, true)) };
+    let name = css(wrap_label(&raw), "title");
+    name.set_halign(gtk::Align::Start);
+    name.set_lines(4);
+    name.set_width_chars(14);
+    name.set_ellipsize(pango::EllipsizeMode::End);
+    if big {
+        let pv = css(vbox(0), "pv");
+        ic.set_vexpand(true);
+        pv.set_vexpand(false);
+        pv.append(&ic);
+        pv.set_margin_bottom(12);
+        into.append(&pv);
+        into.append(&name);
+        into.append(&css(name_label(kind), "dim"));
+    } else {
+        let h = hbox(14);
+        h.append(&ic);
+        let v = vbox(2);
+        v.set_valign(gtk::Align::Center);
+        v.append(&name);
+        v.append(&css(name_label(kind), "dim"));
+        h.append(&v);
+        into.append(&h);
+    }
+    let rows = vbox(0);
+    rows.set_margin_top(12);
+    into.append(&rows);
+    let facts_: Rc<RefCell<Vec<(u8, String, String)>>> = Rc::default();
+    let put = {
+        let (rows, f) = (rows.downgrade(), facts_.clone());
+        move |n: u8, a: &str, b: String| {
+            let Some(rows) = rows.upgrade() else { return };
+            let mut f = f.borrow_mut();
+            f.retain(|x| x.0 != n);
+            f.push((n, a.into(), b));
+            f.sort_by_key(|x| x.0);
+            clear(&rows);
+            rows.append(&facts(&f.iter().map(|x| (x.1.clone(), x.2.clone())).collect::<Vec<_>>()));
+        }
+    };
+    let (style, hidden) = config::get(|c| (c.date.clone(), c.hidden));
+    if e.mtime != 0 {
+        put(3, tr("modified"), format::date(e.mtime, &style, true));
+    }
+    if let Some(p) = e.path.parent() {
+        put(4, tr("location"), format::ltr(&p.to_string_lossy()));
+    }
+    if e.is_link {
+        if let Ok(t) = std::fs::read_link(&e.path) {
+            put(5, tr("link_to"), format::ltr(&t.to_string_lossy()));
+        }
+    }
+    if e.is_dir {
+        let (p, p2, put2, st) = (e.path.clone(), e.path.clone(), put.clone(), stop.clone());
+        glib::spawn_future_local(async move {
+            if let Some(n) = crate::pool::run(move || files::count(&p, hidden)).await.flatten() {
+                put(1, tr("contains"), i18n::count("item1", "items", n));
+            }
+        });
+        // the whole disk would keep the drive busy for minutes
+        if e.path.components().count() > 2 || big {
+            let quick = e.path != glib::home_dir() && e.path.parent().is_some();
+            if quick {
+                glib::spawn_future_local(async move {
+                    let (tx, rx) = async_channel::bounded(1);
+                    std::thread::spawn(move || tx.send_blocking(files::tree_size(&p2, &st)));
+                    if let Ok(Some((s, _))) = rx.recv().await {
+                        put2(2, tr("size"), format::size(s));
+                    }
+                });
+            }
+        }
+    } else {
+        put(2, tr("size"), format::size(e.size));
+        if let Some(a) = system::default_app(e) {
+            put(6, tr("opens_with"), a.display_name().into());
+        }
+        let e = e.clone();
+        glib::spawn_future_local(async move {
+            if let Some(f) = crate::pool::run(move || facts::read(&e)).await.flatten() {
+                put(1, f.label(), f.text());
+            }
+        });
+    }
+    stop
+}
+pub fn properties(w: &Rc<Win>, e: &Entry) {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let d = Dialog::new(&w.window, tr("properties"), 460);
+    let stop = describe_entry(&d.body, e, false, w.window.scale_factor());
+    if let Ok(m) = std::fs::metadata(&e.path) {
+        let mode = m.permissions().mode();
+        let rwx: String = (0..9).rev().map(|i| if mode >> i & 1 == 1 { ['x', 'w', 'r'][i % 3] } else { '-' }).collect();
+        let owner = std::fs::read_to_string("/etc/passwd").ok().and_then(|s| s.lines().find_map(|l| { let f: Vec<_> = l.split(':').collect(); (f.get(2)?.parse::<u32>().ok()? == m.uid()).then(|| f[0].to_string()) })).unwrap_or(m.uid().to_string());
+        let g = facts(&[(tr("owner").into(), owner), (tr("permissions").into(), format::ltr(&format!("{rwx} ({:o})", mode & 0o777)))]);
+        g.set_margin_top(8);
+        d.body.append(&g);
+    }
+    d.window.connect_close_request(move |_| {
+        stop.store(true, Ordering::Relaxed);
+        glib::Propagation::Proceed
+    });
+    d.go(tr("close"), || {});
+    if !e.is_dir {
+        let (w, e, dw) = (w.clone(), e.clone(), d.window.clone());
+        d.buttons.append(&button("", Some(tr("open_with")), "", move || {
+            dw.close();
+            open_with(&w, &e)
+        }));
+    }
+    d.window.present();
+}
+
+const SECTIONS: &[&str] = &["s_look", "s_files", "s_mouse", "s_menu", "s_side"];
+/// Actions of the right-click menu that can be switched off.
+pub const MENU: &[&str] = &["open_with", "open_tab", "terminal", "pin", "copy_path", "properties"];
+
+struct Set {
+    w: Rc<Win>,
+    window: gtk::Window,
+    title: gtk::Label,
+    nav: gtk::Box,
+    body: gtk::Box,
+    at: Cell<usize>,
+}
+pub fn settings(w: &Rc<Win>) {
+    let window = css(gtk::Window::new(), "klasor");
+    window.set_transient_for(Some(&w.window));
+    window.set_modal(true);
+    window.set_default_size(780, 580);
+    let h = gtk::HeaderBar::new();
+    let title = css(name_label(""), "title");
+    h.set_title_widget(Some(&title));
+    window.set_titlebar(Some(&h));
+    let (nav, body) = (css(vbox(2), "setnav"), vbox(0));
+    nav.set_size_request(190, -1);
+    for f in [gtk::Box::set_margin_top, gtk::Box::set_margin_bottom, gtk::Box::set_margin_start, gtk::Box::set_margin_end] {
+        f(&body, 20);
+    }
+    let s = gtk::ScrolledWindow::new();
+    s.set_hscrollbar_policy(gtk::PolicyType::Never);
+    s.set_child(Some(&body));
+    s.set_hexpand(true);
+    let all = hbox(0);
+    all.append(&nav);
+    all.append(&s);
+    window.set_child(Some(&all));
+    esc(&window);
+    let s = Rc::new(Set { w: w.clone(), window, title, nav, body, at: Cell::new(0) });
+    s.draw();
+    s.window.present();
+}
+impl Set {
+    fn draw(self: &Rc<Self>) {
+        self.window.set_direction(if i18n::rtl() { gtk::TextDirection::Rtl } else { gtk::TextDirection::Ltr });
+        self.window.set_title(Some(tr("settings")));
+        self.title.set_text(tr("settings"));
+        clear(&self.nav);
+        for (i, k) in SECTIONS.iter().enumerate() {
+            let s = self.clone();
+            let b = button("", Some(tr(k)), "", move || {
+                s.at.set(i);
+                s.later();
+            });
+            if i == self.at.get() {
+                b.add_css_class("on");
+            }
+            self.nav.append(&b);
+        }
+        clear(&self.body);
+        match SECTIONS[self.at.get()] {
+            "s_look" => self.look(),
+            "s_files" => self.files(),
+            "s_mouse" => self.mouse(),
+            "s_menu" => self.menu(),
+            _ => self.side(),
+        }
+        gtk::prelude::GtkWindowExt::set_focus(&self.window, gtk::Widget::NONE);
+    }
+    /// Redraws after the current click has finished with its button.
+    fn later(self: &Rc<Self>) {
+        let s = self.clone();
+        glib::idle_add_local_once(move || s.draw());
+    }
+    fn change(self: &Rc<Self>, f: impl FnOnce(&mut config::Config)) {
+        config::set(f);
+        self.w.apply();
+        self.later();
+    }
+    fn heading(&self, t: &str) {
+        let l = css(label(t), "bold");
+        l.set_margin_bottom(6);
+        if self.body.first_child().is_some() {
+            l.set_margin_top(18);
+        }
+        self.body.append(&l);
+    }
+    fn seg(self: &Rc<Self>, head: &str, now: String, opts: &[(&'static str, &str)], set: fn(&mut config::Config, &str)) {
+        self.heading(tr(head));
+        let row = hbox(6);
+        for (v, t) in opts {
+            let (s, v) = (self.clone(), *v);
+            let b = css(button("", Some(t), "", move || s.change(|c| set(c, v))), "seg");
+            if now == v {
+                b.add_css_class("on");
+            }
+            row.append(&b);
+        }
+        self.body.append(&row);
+    }
+    fn row(&self, t: &str, w: &impl IsA<gtk::Widget>) {
+        let h = css(hbox(16), "setrow");
+        let l = wrap_label(t);
+        l.set_hexpand(true);
+        h.append(&l);
+        w.set_valign(gtk::Align::Center);
+        describe(w.upcast_ref::<gtk::Widget>(), t);
+        h.append(w);
+        self.body.append(&h);
+    }
+    fn sw(self: &Rc<Self>, t: &str, on: bool, set: impl Fn(&mut config::Config, bool) + 'static) {
+        let w = gtk::Switch::new();
+        w.set_active(on);
+        let s = self.clone();
+        w.connect_active_notify(move |w| {
+            config::set(|c| set(c, w.is_active()));
+            s.w.apply();
+        });
+        self.row(t, &w);
+    }
+    fn drop(self: &Rc<Self>, t: &str, now: &str, opts: Vec<(String, String)>, set: fn(&mut config::Config, &str)) {
+        let names: Vec<&str> = opts.iter().map(|o| o.1.as_str()).collect();
+        let d = gtk::DropDown::from_strings(&names);
+        d.set_selected(opts.iter().position(|o| o.0 == now).unwrap_or(0) as u32);
+        let s = self.clone();
+        d.connect_selected_notify(move |d| {
+            if let Some(o) = opts.get(d.selected() as usize) {
+                config::set(|c| set(c, &o.0));
+                s.w.apply();
+            }
+        });
+        self.row(t, &d);
+    }
+    fn look(self: &Rc<Self>) {
+        let c = config::get(|c| c.clone());
+        let langs: Vec<_> = i18n::LANGS.iter().enumerate().map(|(i, l)| (l.code, i18n::in_lang(i, "lang_name"))).collect();
+        self.seg("s_lang", c.lang.clone(), &langs, |c, v| c.lang = v.into());
+        self.seg("s_mode", c.mode.clone(), &[("auto", tr("s_auto")), ("light", tr("s_light")), ("dark", tr("s_dark"))], |c, v| c.mode = v.into());
+        self.heading(tr("s_palette"));
+        let row = hbox(6);
+        for (p, ..) in theme::PALETTES {
+            let s = self.clone();
+            let b = css(gtk::Button::new(), "pal");
+            let v = vbox(4);
+            let chip = css(vbox(0), &format!("chip pal-{p}"));
+            chip.set_size_request(76, 50);
+            let f = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+            f.set_size_request(26, 18);
+            f.set_halign(gtk::Align::Center);
+            f.set_valign(gtk::Align::End);
+            f.set_vexpand(true);
+            f.set_margin_bottom(7);
+            chip.append(&f);
+            chip.set_vexpand(false);
+            v.append(&chip);
+            let name = tr(&format!("p_{p}"));
+            v.append(&gtk::Label::new(Some(name)));
+            b.set_child(Some(&v));
+            if c.palette == *p {
+                b.add_css_class("on");
+            }
+            b.connect_clicked(move |_| s.change(|c| c.palette = p.to_string()));
+            row.append(&b);
+        }
+        self.body.append(&row);
+        self.seg("s_text", c.text.to_string(), &[("14", tr("s_small")), ("15", tr("s_normal")), ("17", tr("s_large"))], |c, v| c.text = v.parse().unwrap());
+    }
+    fn files(self: &Rc<Self>) {
+        let c = config::get(|c| c.clone());
+        self.seg("s_icons", c.icons.clone(), &[("label", tr("s_icons_label")), ("app", tr("s_icons_app"))], |c, v| c.icons = v.into());
+        let gap = vbox(0);
+        gap.set_size_request(-1, 12);
+        self.body.append(&gap);
+        let sample = glib::DateTime::from_local(2026, 12, 5, 12, 0, 0.).map_or(0, |d| d.to_unix());
+        let dates = format::DATES.iter().map(|d| (d.to_string(), if *d == "rel" { tr("s_relative").into() } else { format::date(sample, d, false) })).collect();
+        self.drop(tr("s_date"), &c.date, dates, |c, v| c.date = v.into());
+        self.drop(tr("s_defview"), &c.default_view, ["details", "list", "icons"].map(|k| (k.into(), tr(k).into())).into(), |c, v| {
+            c.default_view = v.into();
+            // forget nothing the user set for a folder; only the shared view follows
+            if let Some(x) = c.views.get_mut("*") {
+                x.view = v.into();
+            }
+        });
+        self.sw(tr("s_perfolder"), c.per_folder, |c, v| c.per_folder = v);
+        self.sw(tr("s_dirfirst"), c.dirs_first, |c, v| c.dirs_first = v);
+        self.sw(tr("s_ext"), c.ext, |c, v| c.ext = v);
+        self.sw(tr("s_hidden"), c.hidden, |c, v| c.hidden = v);
+        self.sw(tr("s_info"), c.info, |c, v| c.info = v);
+        self.heading(tr("s_cols"));
+        for k in ["modified", "type", "size", "details"] {
+            self.sw(tr(k), c.column(k), move |c, v| { c.columns.insert(k.into(), v); });
+        }
+    }
+    fn mouse(self: &Rc<Self>) {
+        let c = config::get(|c| c.clone());
+        self.seg("s_click", c.click.clone(), &[("double", tr("s_double")), ("single", tr("s_single"))], |c, v| c.click = v.into());
+        let gap = vbox(0);
+        gap.set_size_request(-1, 12);
+        self.body.append(&gap);
+        let mut t = vec![("auto".to_string(), tr("s_termauto").to_string())];
+        t.extend(system::terminals().into_iter().map(|(a, b)| (a.into(), b.into())));
+        self.drop(tr("s_term"), &c.terminal, t, |c, v| c.terminal = v.into());
+    }
+    fn menu(self: &Rc<Self>) {
+        let c = config::get(|c| c.clone());
+        self.sw(tr("s_menuicons"), c.menu_icons, |c, v| c.menu_icons = v);
+        self.sw(tr("s_menukeys"), c.menu_keys, |c, v| c.menu_keys = v);
+        self.heading(tr("s_menushow"));
+        for k in MENU {
+            self.sw(tr(k), c.menu_has(k), move |c, v| { c.menu.insert(k.to_string(), v); });
+        }
+    }
+    fn side(self: &Rc<Self>) {
+        self.body.append(&wrap_label(tr("s_sidehelp")));
+        let s = self.clone();
+        let b = button("", Some(tr("s_sidereset")), "", move || s.change(|c| c.side = config::default_side()));
+        let h = css(hbox(0), "bt");
+        h.set_margin_top(16);
+        h.append(&b);
+        self.body.append(&h);
+    }
+}
