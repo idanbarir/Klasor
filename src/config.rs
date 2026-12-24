@@ -59,6 +59,8 @@ impl Side {
     }
 }
 
+pub const SIDE_WIDTH: i32 = 206;
+
 #[derive(Clone, Serialize, Deserialize, Debug)]
 #[serde(default)]
 pub struct Config {
@@ -87,6 +89,11 @@ pub struct Config {
     pub side: Vec<Side>,
     pub size: (i32, i32),
     pub maximized: bool,
+    pub keep_tabs: bool,
+    pub side_width: i32,
+    /// The open tabs, and which of them is in front.
+    pub tabs: Vec<PathBuf>,
+    pub tab: usize,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -117,6 +124,10 @@ impl Default for Config {
             side: default_side(),
             size: (1240, 780),
             maximized: false,
+            keep_tabs: true,
+            side_width: SIDE_WIDTH,
+            tabs: vec![],
+            tab: 0,
         }
     }
 }
@@ -178,6 +189,10 @@ pub fn set<R>(f: impl FnOnce(&mut Config) -> R) -> R {
     let r = CFG.with_borrow_mut(f);
     save();
     r
+}
+/// A change that is still going on; `set` writes it down when it ends.
+pub fn with(f: impl FnOnce(&mut Config)) {
+    CFG.with_borrow_mut(f)
 }
 /// Keeps a copy of a picture chosen as an icon, so that it does not vanish
 /// with the original.

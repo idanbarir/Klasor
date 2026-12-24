@@ -28,6 +28,7 @@ pub struct Ui {
     stack: gtk::Stack,
     pub side: gtk::Box,
     pub side_scroll: gtk::ScrolledWindow,
+    sidebar: gtk::Box,
     info: gtk::Box,
     info_scroll: gtk::ScrolledWindow,
     count: gtk::Label,
@@ -63,12 +64,44 @@ pub struct Win {
     pub jobs: gtk::Box,
     closing: Cell<bool>,
     fine: Cell<Option<f64>>,
+    tabs_wait: Cell<bool>,
 }
 
 pub async fn space(p: PathBuf) -> Option<(u64, u64)> {
     let i = gio::File::for_path(p).query_filesystem_info_future("filesystem::free,filesystem::size", glib::Priority::DEFAULT).await.ok()?;
     let (f, s) = (i.attribute_uint64("filesystem::free"), i.attribute_uint64("filesystem::size"));
     (s > 0).then_some((f, s))
+}
+/// The tabs of last time that still exist, and which of them was in front.
+fn last_tabs() -> (Vec<PathBuf>, usize) {
+    let (on, all, front) = config::get(|c| (c.keep_tabs, c.tabs.clone(), c.tab));
+    if !on {
+        return (vec![], 0);
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    for (i, p) in all.iter().cloned().enumerate() {
+        let tx = tx.clone();
+        std::thread::spawn(move || tx.send((i, p.is_dir())));
+    }
+    drop(tx);
+    // a drive that does not answer must not hold the window back; its tab
+    // stays and loads when it can
+    let mut there = vec![true; all.len()];
+    let end = std::time::Instant::now() + std::time::Duration::from_millis(400);
+    while let Ok((i, ok)) = rx.recv_timeout(end.saturating_duration_since(std::time::Instant::now())) {
+        there[i] = ok;
+    }
+    still_there(all, front, &there)
+}
+fn still_there(all: Vec<PathBuf>, front: usize, there: &[bool]) -> (Vec<PathBuf>, usize) {
+    let before = there.iter().take(front).filter(|t| **t).count();
+    let left: Vec<_> = all.into_iter().zip(there).filter(|(_, t)| **t).map(|(p, _)| p).collect();
+    let on = before.min(left.len().saturating_sub(1));
+    (left, on)
+}
+/// Tabs share the row; with very many of them it scrolls.
+fn tab_width(window: i32, tabs: usize) -> i32 {
+    ((window - 190) / tabs.max(1) as i32 - 36).clamp(90, 176)
 }
 fn slimness(w: i32) -> u8 {
     if w < 1130 { 2 } else if w < 1330 { 1 } else { 0 }
@@ -90,7 +123,7 @@ pub fn init(d: &gdk::Display) {
 }
 
 impl Win {
-    pub fn new(app: &gtk::Application, start: Vec<PathBuf>) -> Rc<Win> {
+    pub fn new(app: &gtk::Application, start: Vec<PathBuf>, reopen: bool) -> Rc<Win> {
         let window = css(gtk::ApplicationWindow::new(app), "klasor");
         let ((a, b), max) = config::get(|c| (c.size, c.maximized));
         window.set_default_size(a, b);
@@ -113,13 +146,21 @@ impl Win {
             jobs: css(vbox(10), "jobs"),
             closing: Cell::new(false),
             fine: Cell::new(None),
+            tabs_wait: Cell::new(false),
         });
         w.actions();
         w.keys();
         w.build();
-        for p in if start.is_empty() { vec![glib::home_dir()] } else { start } {
-            w.new_tab(p, true);
+        let (last, on) = if reopen { last_tabs() } else { (vec![], 0) };
+        last.into_iter().for_each(|p| w.new_tab(p, false));
+        if on > 0 {
+            w.on.set(on);
+            w.show_tab();
         }
+        if start.is_empty() && w.tabs.borrow().is_empty() {
+            w.new_tab(glib::home_dir(), true);
+        }
+        start.into_iter().for_each(|p| w.show_folder(p));
         w.jobs.set_halign(gtk::Align::End);
         w.jobs.set_valign(gtk::Align::End);
         w.jobs.set_margin_bottom(46);
@@ -147,6 +188,7 @@ impl Win {
                 return glib::Propagation::Stop;
             }
             me.tab().save_widths();
+            me.keep_tabs();
             config::set(|c| {
                 c.maximized = x.is_maximized();
                 if !c.maximized {
@@ -198,7 +240,27 @@ impl Win {
         tabs.set_hexpand(false);
         let plus = css(button("plus", None, &format!("{} (Ctrl+T)", tr("new_tab")), me(|w| w.blank_tab())), "plus");
         plus.set_valign(gtk::Align::End);
-        strip.append(&tabs);
+        // more tabs than fit do not widen the window; the row scrolls
+        let row = gtk::ScrolledWindow::new();
+        row.set_policy(gtk::PolicyType::External, gtk::PolicyType::Never);
+        row.set_propagate_natural_width(true);
+        row.set_propagate_natural_height(true);
+        row.set_valign(gtk::Align::End);
+        let view = gtk::Viewport::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+        // closing a tab moves the focus around; the row must not follow it
+        view.set_scroll_to_focus(false);
+        view.set_child(Some(&tabs));
+        row.set_child(Some(&view));
+        let z = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES);
+        z.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let a = row.hadjustment();
+        z.connect_scroll(move |z, dx, dy| {
+            let d = if dx.abs() > dy.abs() { dx } else if rtl() { -dy } else { dy };
+            a.set_value(a.value() + if z.unit() == gdk::ScrollUnit::Surface { d } else { d * 60. });
+            glib::Propagation::Stop
+        });
+        row.add_controller(z);
+        strip.append(&row);
         strip.append(&plus);
         strip.append(&spacer());
         let end = gtk::WindowControls::new(gtk::PackType::End);
@@ -219,7 +281,13 @@ impl Win {
         crumbs.set_margin_start(4);
         crumbs.set_margin_end(4);
         let w = self.clone();
-        on_click(&crumbs, 1, move |_, _, _, _| w.edit_path());
+        on_click(&crumbs, 1, move |g, _, x, y| {
+            // a click on a folder of the path goes there; beside them it is for typing
+            let at = g.widget().and_then(|b| b.pick(x, y, gtk::PickFlags::DEFAULT));
+            if !at.is_some_and(|a| a.is::<gtk::Button>() || a.ancestor(gtk::Button::static_type()).is_some() || a.is::<gtk::Text>()) {
+                w.edit_path();
+            }
+        });
         let find = css(hbox(2), "field");
         let g = css(Glyph::new("search"), "dim");
         g.set_margin_start(6);
@@ -248,7 +316,7 @@ impl Win {
         let foot = css(vbox(0), "sidefoot");
         foot.append(&button("head", Some(tr("new_list")), "", me(|w| dialogs::new_list(w, 0))));
         let sidebar = css(vbox(0), "side");
-        sidebar.set_size_request(206, -1);
+        sidebar.set_size_request(config::get(|c| c.side_width), -1);
         sidebar.append(&side_scroll);
         sidebar.append(&foot);
         // names inside want room; the column itself keeps its width
@@ -265,7 +333,37 @@ impl Win {
         let main = hbox(0);
         main.set_vexpand(true);
         main.append(&sidebar);
-        main.append(&sep("sideline"));
+        let grip = css(hbox(0), "sidegrip");
+        grip.set_cursor_from_name(Some("col-resize"));
+        grip.set_tooltip_text(Some(tr("side_width")));
+        let g = gtk::GestureDrag::new();
+        let (m, w) = (main.clone(), self.clone());
+        g.connect_drag_update(move |g, dx, _| {
+            let (Some((x, _)), Some(grip)) = (g.start_point(), g.widget()) else { return };
+            grip.add_css_class("on");
+            // the strip moves along, so the place is taken from the row around it
+            let Some(p) = grip.compute_point(&m, &gtk::graphene::Point::new((x + dx) as f32, 0.)) else { return };
+            let x = if rtl() { m.width() - p.x() as i32 } else { p.x() as i32 };
+            config::with(|c| c.side_width = x.clamp(140, 460));
+            w.fit_side();
+        });
+        g.connect_drag_end(|g, dx, _| {
+            if let Some(grip) = g.widget() {
+                grip.remove_css_class("on");
+            }
+            if dx != 0. {
+                config::set(|_| ());
+            }
+        });
+        grip.add_controller(g);
+        let w = self.clone();
+        on_click(&grip, 1, move |_, n, _, _| {
+            if n == 2 {
+                config::set(|c| c.side_width = config::SIDE_WIDTH);
+                w.fit_side();
+            }
+        });
+        main.append(&grip);
         main.append(&stack);
         main.append(&info_scroll);
 
@@ -316,7 +414,7 @@ impl Win {
         over.set_child(Some(&all));
         over.add_overlay(&toast);
 
-        let ui = Rc::new(Ui { tabs, back, fwd, up, crumbs, search, act, stack, side, side_scroll, info, info_scroll, count, free, zoom, toast, toast_text, toast_undo, over: over.clone(), needs: RefCell::default() });
+        let ui = Rc::new(Ui { tabs, back, fwd, up, crumbs, search, act, stack, side, side_scroll, sidebar, info, info_scroll, count, free, zoom, toast, toast_text, toast_undo, over: over.clone(), needs: RefCell::default() });
         for t in self.tabs.borrow().iter() {
             if let Some(o) = &old {
                 o.stack.remove(&t.root);
@@ -378,9 +476,17 @@ impl Win {
             }
         });
     }
+    /// The width the user gave the sidebar, as far as the window has room.
+    fn fit_side(&self) {
+        let info = if config::get(|c| c.info) { 270 } else { 0 };
+        let room = self.window.width() - info - 300;
+        let want = config::get(|c| c.side_width);
+        self.ui().sidebar.set_size_request(if self.window.width() > 0 { want.min(room.max(140)) } else { want }, -1);
+    }
     fn draw_tabs(self: &Rc<Self>) {
         let ui = self.ui();
         clear(&ui.tabs);
+        self.keep_tabs_soon();
         for (i, t) in self.tabs.borrow().iter().enumerate() {
             let (d, name) = (t.dir(), system::title(&t.dir()));
             let b = css(hbox(0), "tab");
@@ -388,11 +494,13 @@ impl Win {
             let main = button(system::icon_of(&d), Some(&name), &d.to_string_lossy(), move || w.select_tab(i));
             describe(&main, &name);
             main.set_hexpand(true);
-            main.set_size_request(if self.tabs.borrow().len() > 5 { 90 } else { 176 }, -1);
+            let wide = tab_width(if self.window.width() > 0 { self.window.width() } else { self.window.default_size().0 }, self.tabs.borrow().len());
+            main.set_size_request(wide, -1);
             if let Some(l) = main.child().and_then(|c| c.last_child()).and_downcast::<gtk::Label>() {
                 l.set_width_chars(4);
-                l.set_max_width_chars(4);
-                l.set_halign(gtk::Align::Fill);
+                // no wider than its text, or a Hebrew name would sit at the far end
+                l.set_max_width_chars((wide - 48) / 9);
+                l.set_halign(gtk::Align::Start);
                 l.set_hexpand(true);
             }
             let w = self.clone();
@@ -438,6 +546,23 @@ impl Win {
             });
             ui.tabs.append(&b);
         }
+        // once the row has its new sizes, bring the front tab into view
+        let (on, tries) = (ui.tabs.observe_children().item(self.on.get() as u32).and_downcast::<gtk::Widget>(), Cell::new(0));
+        let Some(on) = on else { return };
+        ui.tabs.add_tick_callback(move |tabs, _| {
+            tries.set(tries.get() + 1);
+            if on.parent().is_none() || tries.get() > 120 {
+                return glib::ControlFlow::Break;
+            }
+            if on.width() == 0 {
+                return glib::ControlFlow::Continue;
+            }
+            let row = tabs.ancestor(gtk::ScrolledWindow::static_type()).and_downcast::<gtk::ScrolledWindow>();
+            if let (Some(r), Some(row)) = (on.compute_bounds(tabs), row) {
+                row.hadjustment().clamp_page(r.x() as f64, (r.x() + r.width()) as f64);
+            }
+            glib::ControlFlow::Break
+        });
     }
     /// The tab strip lies outside the window's content, so its menus are
     /// anchored to the top of the content instead.
@@ -479,7 +604,7 @@ impl Win {
                 ui.crumbs.append(&css(Glyph::sized(if rtl() { "back" } else { "fwd" }, 14), "dim"));
             }
             let (w, p2) = (self.clone(), p.clone());
-            let b = button("", Some(&system::title(&p)), "", move || w.go(&p2));
+            let b = button("", Some(&system::title(&p)), "", move || { w.go(&p2); w.tab().focus() });
             let p3 = p.clone();
             work::accept(self, &b, true, move || Some(p3.clone()));
             if i + 1 == n {
@@ -792,7 +917,38 @@ impl Win {
         });
     }
 
+    fn keep_tabs(&self) {
+        // names that are not valid text cannot be written to the settings
+        let tabs: Vec<_> = self.tabs.borrow().iter().map(|t| t.dir()).collect();
+        let on = tabs.iter().take(self.on.get()).filter(|p| p.to_str().is_some()).count();
+        let tabs: Vec<_> = tabs.into_iter().filter(|p| p.to_str().is_some()).collect();
+        if config::get(|c| c.keep_tabs && (c.tabs != tabs || c.tab != on)) {
+            config::set(|c| (c.tabs, c.tab) = (tabs, on));
+        }
+    }
+    /// Also while Klasor is open, so that a crash or a power cut loses nothing.
+    fn keep_tabs_soon(self: &Rc<Self>) {
+        if self.tabs_wait.replace(true) {
+            return;
+        }
+        let w = Rc::downgrade(self);
+        glib::timeout_add_local_once(std::time::Duration::from_secs(1), move || {
+            if let Some(w) = w.upgrade().filter(|w| w.window.application().is_some()) {
+                w.tabs_wait.set(false);
+                w.keep_tabs();
+            }
+        });
+    }
+
     // going places
+    /// Goes to the tab that already shows this folder, or opens one.
+    pub fn show_folder(self: &Rc<Self>, p: PathBuf) {
+        let i = self.tabs.borrow().iter().position(|t| t.dir() == p);
+        match i {
+            Some(i) => self.select_tab(i),
+            None => self.new_tab(p, true),
+        }
+    }
     pub fn new_tab(self: &Rc<Self>, p: PathBuf, front: bool) {
         let t = Tab::new(p);
         self.ui().stack.add_child(&t.root);
@@ -1088,6 +1244,8 @@ impl Win {
                     w.draw_actions();
                 }
                 w.selection_changed();
+                let w = Rc::downgrade(&w);
+                glib::idle_add_local_once(move || if let Some(w) = w.upgrade() { w.fit_side() });
             }
         });
         let k = gtk::EventControllerKey::new();
@@ -1186,5 +1344,18 @@ impl Win {
             _ => return false,
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn missing_tabs_are_left_out() {
+        let v = |s: &str| s.chars().map(|c| PathBuf::from(format!("/{c}"))).collect::<Vec<_>>();
+        assert_eq!(still_there(v("abc"), 2, &[true, true, true]), (v("abc"), 2));
+        assert_eq!(still_there(v("abc"), 2, &[false, true, true]), (v("bc"), 1));
+        assert_eq!(still_there(v("abc"), 2, &[true, true, false]), (v("ab"), 1));
+        assert_eq!(still_there(v("abc"), 9, &[false; 3]), (vec![], 0));
     }
 }

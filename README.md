@@ -64,6 +64,7 @@ cargo run --release
 | Ctrl+Shift+N, F2 | New folder, rename |
 | Delete, Shift+Delete | Trash, delete for good |
 | Ctrl+scroll, Ctrl+plus, Ctrl+minus, Ctrl+0 | Larger or smaller files and text, back to normal |
+| Ctrl+T | New tab, with its path marked for copying |
 | Ctrl+F, Ctrl+L | Search, type a path |
 | Ctrl+H, F5 | Hidden files, refresh |
 | Alt+Enter, Ctrl+, | Properties, settings |
@@ -75,3 +76,5 @@ Each language is one file in [`locales`](locales). Copy `en.json`, translate the
 ## License
 
 MIT
+
+The symbols offered for folders come from [Lucide](https://lucide.dev) (ISC and MIT licenses, see `data/symbols/LICENSE`).

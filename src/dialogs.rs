@@ -132,83 +132,87 @@ pub fn color(w: &Rc<Win>, k: usize) {
 /// Picks the icon of a list or of one folder.
 pub fn icon(w: &Rc<Win>, k: usize) {
     let s = config::get(|c| c.side[k].clone());
-    let d = Dialog::new(&w.window, tr("icon"), 480);
-    d.body.append(&css(name_label(&sidebar::label_of(&s)), "dim"));
-    let pick: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(s.icon.clone()));
-    let all: Rc<RefCell<Vec<(gtk::Button, Option<String>)>>> = Rc::default();
-    let mark = {
-        let (p, a) = (pick.clone(), all.clone());
-        move |v: Option<String>| {
-            for (b, x) in a.borrow().iter() {
-                if *x == v { b.add_css_class("on") } else { b.remove_css_class("on") }
-            }
-            p.replace(v);
-        }
-    };
-    let choice = |v: Option<String>, what: gtk::Widget, tip: &str| {
-        let b = css(gtk::Button::new(), "pickicon");
-        b.set_child(Some(&what));
-        b.set_tooltip_text(Some(tip));
-        describe(&b, tip);
-        let (m, v2) = (mark.clone(), v.clone());
-        b.connect_clicked(move |_| m(v2.clone()));
-        all.borrow_mut().push((b.clone(), v));
-        b
-    };
-    let flow = || {
-        let f = gtk::FlowBox::new();
-        f.set_selection_mode(gtk::SelectionMode::None);
-        f.set_max_children_per_line(10);
-        f.set_min_children_per_line(6);
-        f
-    };
-    let head = |t: &str| {
-        let l = css(label(tr(t)), "bold");
-        l.set_margin_top(8);
-        l
-    };
-    let own = flow();
-    own.append(&choice(None, css(gtk::Label::new(Some(tr("icon_none"))), "dim").upcast(), tr("icon_none")));
-    for n in crate::icons::CHOICE {
-        let v = format!("glyph:{n}");
-        if let Some(i) = crate::icons::chosen(&v, 24) {
-            own.append(&choice(Some(v), i, n));
-        }
-    }
-    d.body.append(&own);
-    let clouds = system::clouds();
-    d.body.append(&head("icon_clouds"));
-    if clouds.is_empty() {
-        d.body.append(&css(wrap_label(tr("icon_no_clouds")), "dim"));
-    } else {
-        let f = flow();
-        for (name, v) in clouds {
-            if let Some(i) = crate::icons::chosen(&v, 28) {
-                f.append(&choice(Some(v), i, name));
-            }
-        }
-        d.body.append(&f);
-    }
-    d.body.append(&head("icon_other"));
-    // what was picked from elsewhere is shown beside the two buttons
+    let d = Dialog::new(&w.window, tr("icon"), 640);
+    let top = hbox(12);
+    // what is chosen now, beside the name it will stand next to
     let shown = vbox(0);
-    shown.set_size_request(32, 32);
+    shown.set_size_request(36, 36);
+    shown.add_css_class("pickicon");
+    top.append(&shown);
+    let name = css(name_label(&sidebar::label_of(&s)), "bold");
+    name.set_hexpand(true);
+    top.append(&name);
+    d.body.append(&top);
+    let pick = Rc::new(Picker {
+        usual: if s.heading.is_some() { "head".into() } else { s.id.clone().unwrap_or_else(|| "folder".into()) },
+        now: RefCell::new(s.icon.clone()),
+        folder: Cell::new(s.icon.as_deref().is_some_and(|i| i.starts_with("glyph:+"))),
+        shown,
+        find: gtk::Entry::new(),
+        list: vbox(4),
+        buttons: RefCell::default(),
+        clouds: system::clouds(),
+        system: system::icon_names(),
+    });
+    pick.find.set_placeholder_text(Some(tr("icon_find")));
+    describe(&pick.find, tr("icon_find"));
+    let bar = hbox(8);
+    let f = css(hbox(4), "field");
+    f.set_hexpand(true);
+    let g = css(crate::icons::Glyph::new("search"), "dim");
+    g.set_margin_start(6);
+    f.append(&g);
+    pick.find.set_hexpand(true);
+    pick.find.set_has_frame(false);
+    f.append(&pick.find);
+    bar.append(&f);
+    let kinds: Vec<gtk::Button> = [("icon_plain", false), ("icon_folder", true)]
+        .into_iter()
+        .map(|(t, on)| {
+            let b = css(gtk::Button::with_label(tr(t)), "seg");
+            if pick.folder.get() == on {
+                b.add_css_class("on");
+            }
+            bar.append(&b);
+            b
+        })
+        .collect();
+    for (i, b) in kinds.iter().enumerate() {
+        let (p, all) = (pick.clone(), kinds.clone());
+        b.connect_clicked(move |_| {
+            all.iter().enumerate().for_each(|(k, b)| if k == i { b.add_css_class("on") } else { b.remove_css_class("on") });
+            p.on_folder(i == 1);
+        });
+    }
+    d.body.append(&bar);
+    let scroll = css(gtk::ScrolledWindow::new(), "framed");
+    scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
+    scroll.set_min_content_height(380);
+    scroll.set_vexpand(true);
+    for f in [gtk::Box::set_margin_top, gtk::Box::set_margin_bottom, gtk::Box::set_margin_start, gtk::Box::set_margin_end] {
+        f(&pick.list, 10);
+    }
+    scroll.set_child(Some(&pick.list));
+    d.body.append(&scroll);
+    let (p, a) = (pick.clone(), scroll.vadjustment());
+    pick.find.connect_changed(move |_| {
+        a.set_value(0.);
+        p.draw();
+    });
+    pick.draw();
+    let now = s.icon.clone();
+    pick.choose(now);
     let show = {
-        let (shown, mark) = (shown.clone(), mark.clone());
+        let p = pick.clone();
         move |v: String| {
-            clear(&shown);
-            if let Some(i) = crate::icons::chosen(&v, 32) {
-                shown.append(&i);
-                mark(Some(v));
+            if crate::icons::chosen(&v, 32).is_some() {
+                p.choose(Some(v));
             }
         }
     };
-    if let Some(v) = s.icon.clone().filter(|v| !all.borrow().iter().any(|x| x.1.as_ref() == Some(v))) {
-        show(v);
-    }
-    let now = pick.borrow().clone();
-    mark(now);
     let other = css(hbox(8), "bt");
+    let p = pick.clone();
+    other.append(&button("", Some(tr("icon_none")), "", move || p.choose(None)));
     let (parent, sh) = (d.window.clone(), show.clone());
     other.append(&button("", Some(tr("icon_app")), "", move || app_icon(&parent, sh.clone())));
     let parent = d.window.clone();
@@ -227,11 +231,10 @@ pub fn icon(w: &Rc<Win>, k: usize) {
             }
         });
     }));
-    other.append(&shown);
     d.body.append(&other);
     let w = w.clone();
     d.go(tr("ok"), move || {
-        let mut chosen = pick.borrow().clone();
+        let mut chosen = pick.now.borrow().clone();
         // an app's picture may move or vanish with the app, so a copy is kept
         if let Some(p) = chosen.as_deref().and_then(|v| v.strip_prefix("gicon:/")) {
             let p = std::path::PathBuf::from(format!("/{p}"));
@@ -248,6 +251,110 @@ pub fn icon(w: &Rc<Win>, k: usize) {
     });
     d.cancel();
     d.window.present();
+}
+struct Picker {
+    /// The icon it has when none is chosen.
+    usual: String,
+    now: RefCell<Option<String>>,
+    /// Symbols are shown on a folder.
+    folder: Cell<bool>,
+    shown: gtk::Box,
+    find: gtk::Entry,
+    list: gtk::Box,
+    buttons: RefCell<Vec<(gtk::Button, Option<String>)>>,
+    clouds: Vec<(&'static str, String)>,
+    system: Vec<String>,
+}
+impl Picker {
+    fn choose(&self, v: Option<String>) {
+        for (b, x) in self.buttons.borrow().iter() {
+            if *x == v { b.add_css_class("on") } else { b.remove_css_class("on") }
+        }
+        clear(&self.shown);
+        if let Some(i) = v.as_deref().and_then(|v| crate::icons::chosen(v, 32)) {
+            self.shown.append(&i);
+        } else {
+            self.shown.append(&crate::icons::Glyph::sized(&self.usual, 32));
+        }
+        self.now.replace(v);
+    }
+    fn on_folder(self: &Rc<Self>, on: bool) {
+        self.folder.set(on);
+        self.draw();
+        let now = self.now.borrow().clone();
+        // the symbol already chosen moves on or off the folder too
+        let n = now.as_deref().and_then(|v| v.strip_prefix("glyph:")).map(|n| n.trim_start_matches('+').to_string());
+        self.choose(n.map(|n| self.symbol(&n)).or(now));
+    }
+    fn symbol(&self, n: &str) -> String {
+        // a folder on a folder says nothing
+        let plus = if self.folder.get() && n != "folder" && n != "l/folder" { "+" } else { "" };
+        format!("glyph:{plus}{n}")
+    }
+    fn group(self: &Rc<Self>, head: &str, icons: Vec<(Option<String>, String)>) {
+        if icons.is_empty() {
+            return;
+        }
+        let l = css(label(tr(head)), "bold");
+        if self.list.first_child().is_some() {
+            l.set_margin_top(12);
+        }
+        self.list.append(&l);
+        let f = gtk::FlowBox::new();
+        f.set_selection_mode(gtk::SelectionMode::None);
+        f.set_max_children_per_line(24);
+        f.set_min_children_per_line(6);
+        f.set_halign(gtk::Align::Start);
+        for (v, tip) in icons {
+            let b = css(gtk::Button::new(), "pickicon");
+            match &v {
+                Some(v) => match crate::icons::chosen(v, 26) {
+                    Some(i) => b.set_child(Some(&i)),
+                    None => continue,
+                },
+                None => continue,
+            }
+            b.set_tooltip_text(Some(&tip));
+            describe(&b, &tip);
+            if *self.now.borrow() == v {
+                b.add_css_class("on");
+            }
+            let (p, v2) = (Rc::downgrade(self), v.clone());
+            b.connect_clicked(move |_| if let Some(p) = p.upgrade() { p.choose(v2.clone()) });
+            self.buttons.borrow_mut().push((b.clone(), v));
+            f.append(&b);
+        }
+        self.list.append(&f);
+    }
+    fn draw(self: &Rc<Self>) {
+        clear(&self.list);
+        self.buttons.borrow_mut().clear();
+        let words = |n: &str| n.replace(['-', '_'], " ");
+        let lib = |n: &str| (Some(self.symbol(&format!("l/{n}"))), words(n));
+        let system = |n: &String| (Some(format!("gicon:{n}")), words(n));
+        let q = self.find.text();
+        if q.trim().is_empty() {
+            let own: Vec<_> = crate::icons::PLACES.iter().map(|n| (Some(self.symbol(n)), match *n { "folder" => tr("i_folder"), "usb" => tr("i_usb"), "net" => tr("i_net"), "cloud" => tr("i_cloud"), n => tr(n) }.to_string())).collect();
+            self.group("g_places0", own);
+            // the folders of the desktop's own icon theme
+            self.group("g_system", self.system.iter().filter(|n| system::is_place_icon(n) && system::has_picture(n)).take(90).map(system).collect());
+            self.group("icon_clouds", self.clouds.iter().map(|(n, v)| (Some(v.clone()), n.to_string())).collect());
+            for (g, n) in crate::symbols::groups() {
+                self.group(g, n.map(lib).collect());
+            }
+            return;
+        }
+        let t = crate::symbols::terms(&q);
+        let found = crate::symbols::search(&t);
+        self.group("icon_plain", found.iter().take(160).map(|n| lib(n)).collect());
+        self.group("icon_clouds", self.clouds.iter().filter(|(n, _)| crate::symbols::rank(&t, &n.to_lowercase(), &[]).is_some()).map(|(n, v)| (Some(v.clone()), n.to_string())).collect());
+        let mut sys: Vec<_> = self.system.iter().filter_map(|n| Some((crate::symbols::rank(&t, &n.to_lowercase(), &[])?, n.len(), n))).collect();
+        sys.sort();
+        self.group("g_system", sys.into_iter().filter(|x| system::has_picture(x.2)).take(80).map(|x| system(x.2)).collect());
+        if self.buttons.borrow().is_empty() {
+            self.list.append(&css(wrap_label(tr("icon_nothing")), "dim"));
+        }
+    }
 }
 fn app_icon(parent: &gtk::Window, then: impl Fn(String) + 'static) {
     let d = Dialog::new(parent, tr("icon_app"), 420);
@@ -392,6 +499,7 @@ pub fn describe_entry(into: &gtk::Box, e: &Entry, big: bool, scale: i32) -> Arc<
         pv.append(&ic);
         pv.set_margin_bottom(12);
         into.append(&pv);
+        name.set_halign(gtk::Align::Start);
         into.append(&name);
         into.append(&css(name_label(kind), "dim"));
     } else {
@@ -680,6 +788,12 @@ impl Set {
             // forget nothing the user set for a folder; only the shared view follows
             if let Some(x) = c.views.get_mut("*") {
                 x.view = v.into();
+            }
+        });
+        self.sw(tr("s_tabs"), c.keep_tabs, |c, v| {
+            c.keep_tabs = v;
+            if !v {
+                c.tabs.clear();
             }
         });
         self.sw(tr("s_perfolder"), c.per_folder, |c, v| c.per_folder = v);

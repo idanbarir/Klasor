@@ -109,6 +109,27 @@ impl Tab {
         let scroll = css(gtk::ScrolledWindow::new(), "files");
         scroll.set_vexpand(true);
         scroll.set_hexpand(true);
+        // right to left, a list too wide for the window starts at its right end,
+        // where the names are, and keeps its place from there
+        let (a, end) = (scroll.hadjustment(), Rc::new(Cell::new((0., 0.))));
+        let room = |a: &gtk::Adjustment| a.upper() - a.page_size();
+        let e = end.clone();
+        a.connect_changed(move |a| {
+            let (a, e) = (a.clone(), e.clone());
+            glib::idle_add_local_once(move || {
+                if crate::i18n::rtl() {
+                    let left = e.get().0;
+                    e.set((left, room(&a)));
+                    a.set_value(room(&a) - left);
+                }
+            });
+        });
+        a.connect_value_changed(move |a| {
+            // only the user's own scrolling, not the window's changes of size
+            if room(a) == end.get().1 {
+                end.set((room(a) - a.value(), room(a)));
+            }
+        });
         let root = gtk::Overlay::new();
         root.set_child(Some(&scroll));
         let empty = vbox(4);

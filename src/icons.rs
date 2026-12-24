@@ -65,7 +65,7 @@ fn line(name: &str) -> &'static str {
         "flag" => "M6 21V4M6 5h12l-2.500 4L18 13H6",
         "clock" => "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3.500 2",
         "refresh" => "M19 12a7 7 0 1 1-2-5l2 2M19 4v5h-5",
-        _ => "",
+        _ => name.strip_prefix("l/").and_then(crate::symbols::path).unwrap_or(""),
     }
 }
 
@@ -197,9 +197,28 @@ mod imp {
             let t = cached((format!("-{name}"), argb, (z * scale * 100.) as u32), || {
                 surface(z, z, scale, |cr| {
                     cr.scale(z / 24., z / 24.);
-                    path(cr, line(&name));
-                    cr.set_source_rgba(c.red() as f64, c.green() as f64, c.blue() as f64, c.alpha() as f64);
-                    cr.set_line_width(1.8);
+                    let mut c = [c.red(), c.green(), c.blue(), c.alpha()].map(|v| v as f64);
+                    let mut width = 1.8;
+                    if let Some(n) = name.strip_prefix('+') {
+                        // a folder in the given colour, with the symbol on it
+                        let bright = c[0] * 0.3 + c[1] * 0.59 + c[2] * 0.11 > 0.62;
+                        cr.set_source_rgba(c[0] * 0.72, c[1] * 0.72, c[2] * 0.72, c[3]);
+                        path(cr, "M1 5.5A1.500 1.500 0 0 1 2.500 4h5.700L10.500 6.500H21.500A1.500 1.500 0 0 1 23 8v6H1z");
+                        let _ = cr.fill();
+                        cr.set_source_rgba(c[0], c[1], c[2], c[3]);
+                        path(cr, "M1 8.300h22v11.700a1.500 1.500 0 0 1-1.500 1.500h-19A1.500 1.500 0 0 1 1 20z");
+                        let _ = cr.fill();
+                        c = if bright { [0.08, 0.1, 0.12, 1.] } else { [1.; 4] };
+                        let k = 0.48;
+                        cr.translate(12. - 12. * k, 14.900 - 12. * k);
+                        cr.scale(k, k);
+                        path(cr, line(n));
+                        width = 2.3;
+                    } else {
+                        path(cr, line(&name));
+                    }
+                    cr.set_source_rgba(c[0], c[1], c[2], c[3]);
+                    cr.set_line_width(width);
                     cr.set_line_cap(cairo::LineCap::Round);
                     cr.set_line_join(cairo::LineJoin::Round);
                     let _ = cr.stroke();
@@ -283,16 +302,27 @@ mod imp {
 glib::wrapper! {
     pub struct Glyph(ObjectSubclass<imp::Glyph>) @extends gtk::Widget, @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
 }
-/// Klasor's own icons that can be given to a list or a folder.
+/// Klasor's own icons that can be given to a list or a folder: those of the
+/// sidebar, and a few more. The rest are in symbols.rs.
+pub const PLACES: &[&str] = &["home", "desktop", "documents", "downloads", "pictures", "music", "videos", "folder", "disk", "usb", "net", "cloud", "trash"];
 pub const CHOICE: &[&str] = &["folder", "cloud", "star", "heart", "bookmark", "flag", "book", "documents", "ren", "brief", "box", "people", "chat", "home", "globe", "camera", "pictures", "music", "videos", "clock", "disk", "net"];
 /// A chosen icon; `None` when it is no longer there.
 pub fn chosen(spec: &str, size: i32) -> Option<gtk::Widget> {
     if let Some(n) = spec.strip_prefix("glyph:") {
-        return CHOICE.contains(&n).then(|| Glyph::sized(n, size).upcast());
+        // "+" puts it on a folder
+        let plain = n.strip_prefix('+').unwrap_or(n);
+        let known = plain.strip_prefix("l/").map_or(CHOICE.contains(&plain) || PLACES.contains(&plain), |l| crate::symbols::path(l).is_some());
+        return known.then(|| Glyph::sized(n, size).upcast());
     }
     let i = gio::Icon::for_string(spec.strip_prefix("gicon:")?).ok()?;
     if let Some(f) = i.downcast_ref::<gio::FileIcon>() {
         if !f.file().path().is_some_and(|p| p.is_file()) {
+            return None;
+        }
+    }
+    if let (Some(t), Some(d)) = (i.downcast_ref::<gio::ThemedIcon>(), gdk::Display::default()) {
+        let theme = gtk::IconTheme::for_display(&d);
+        if !t.names().iter().any(|n| theme.has_icon(n)) {
             return None;
         }
     }

@@ -77,6 +77,24 @@ pub fn watch_mounts(f: impl Fn() + Clone + 'static) {
     });
 }
 
+/// Full-colour icons of the desktop's icon theme.
+pub fn icon_names() -> Vec<String> {
+    let Some(d) = gdk::Display::default() else { return vec![] };
+    let mut v: Vec<String> = gtk::IconTheme::for_display(&d).icon_names().into_iter().map(|n| n.to_string()).filter(|n| !n.contains("symbolic") && !n.ends_with("-rtl")).collect();
+    v.sort();
+    v.dedup();
+    v
+}
+/// Some names in a theme have no picture in full colour, or none at all.
+pub fn has_picture(n: &str) -> bool {
+    let Some(d) = gdk::Display::default() else { return false };
+    let i = gtk::IconTheme::for_display(&d).lookup_icon(n, &[], 32, 1, gtk::TextDirection::None, gtk::IconLookupFlags::empty());
+    i.file().and_then(|f| f.path()).is_some_and(|p| p.is_file() && p.file_stem().is_some_and(|s| s != "image-missing" && !s.to_string_lossy().ends_with("symbolic")))
+}
+/// Folders, the home folder, drives and the like.
+pub fn is_place_icon(n: &str) -> bool {
+    !["-new", "-drag-accept", "-visiting"].iter().any(|x| n.contains(x)) && ["folder", "user-home", "user-desktop", "user-trash", "user-bookmarks", "drive-", "network-server", "network-workgroup", "computer", "inode-directory"].iter().any(|p| n.starts_with(p))
+}
 /// Cloud services whose icon this computer already has, from its icon theme,
 /// its installed apps or the programs that start with the session. Klasor does
 /// not ship them: they are other companies' marks.

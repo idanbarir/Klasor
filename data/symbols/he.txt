@@ -1,0 +1,188 @@
+תיקייה תיקיה תיקיות	folder folders
+קובץ קבצים	file files
+מסמך מסמכים	document file-text file
+ארכיון גנזך	archive
+קופסה קופסא ארגז חבילה משלוח	box package
+בית דירה	house home
+משפחה	family users house-heart persons-holding-hands
+ילד ילדה ילדים תינוק	baby child toy-brick
+אנשים אדם איש משתמש חבר חברים קהילה	user users person people
+עבודה תיק עסק עסקים משרד	briefcase work office building
+בניין מוסד עמותה ארגון	building landmark
+חנות מכירות	store shop shopping-cart
+קניות עגלה סל	shopping-cart shopping-basket shopping-bag
+כסף תשלום תשלומים מימון	money payment banknote coins wallet
+ארנק	wallet
+בנק	bank landmark
+חשבון חשבונית חשבוניות קבלה קבלות	receipt invoice
+תקציב מחשבון חישוב	calculator budget
+מס מיסים מסים	percent receipt landmark
+אשראי כרטיס	credit-card card ticket
+מתנה תרומה תרומות	gift donation hand-heart hand-coins
+חוזה חוזים הסכם חתימה	signature contract handshake
+משפט משפטי חוק עורך	gavel scale law legal
+ספר ספרים	book books library
+ספרייה ספריה	library
+קריאה	book-open glasses read
+כתיבה עט עיפרון עפרון	pen pencil write
+עריכה	edit pen pencil
+תרגום תרגומים שפה שפות מילון	languages translate table-dictionary
+שיר שירים שירה	feather music quote poetry
+נוצה	feather
+סיפור סיפורת פרוזה רומן	book-open-text scroll-text
+ציטוט	quote
+מגזין עיתון עתון כתבעת חדשות גיליון	newspaper news
+מגילה	scroll
+מחברת פנקס	notebook
+הערה הערות פתק רשימה רשימות	note sticky-note list
+משימה משימות	todo tasks list-todo clipboard-check
+לימוד לימודים אוניברסיטה תואר	graduation-cap university school education
+הוראה מורה קורס קורסים שיעור שיעורים סדנה סדנאות כיתה	school presentation graduation-cap lectern
+הרצאה מצגת מצגות	presentation projector
+בול בולים בולאות	stamp mail postage
+מכתב מכתבים דואר דוא מייל אימייל	mail mailbox letter email
+שליחה	send
+טלפון נייד	phone smartphone
+הודעה הודעות צ'אט שיחה	message chat messages-square
+תמונה תמונות צילום צילומים	image images photo camera
+מצלמה	camera
+וידאו סרט סרטים סרטון סרטונים קולנוע	video film movie clapperboard
+טלוויזיה	tv
+מוזיקה מוסיקה תו תווים	music eighth-notes
+גיטרה	guitar
+פסנתר	piano
+תוף תופים	drum
+מיקרופון הקלטה הקלטות פודקאסט	mic podcast
+אוזניות	headphones
+רמקול קול שמע	speaker volume audio
+רדיו	radio
+תקליט דיסק	disc-3 disc-album turntable
+תיאטרון הצגה	theater drama
+אמנות אומנות ציור צבע צבעים עיצוב	palette paintbrush brush design
+משחק משחקים	game gamepad-2 dices puzzle
+פאזל	puzzle
+שחמט	chess
+מחשב מחשבים	computer laptop monitor
+מסך	monitor screen
+מקלדת	keyboard
+עכבר	mouse
+מדפסת הדפסה	printer
+כונן כוננים דיסק	hard-drive drive disk
+שרת שרתים	server
+גיבוי גיבויים	backup cloud-backup save archive
+ענן	cloud
+הורדה הורדות	download
+העלאה העלאות	upload
+רשת אינטרנט אתר אתרים	globe network web
+קוד תכנות פיתוח תוכנה	code code-xml terminal programming
+תוכנה תוכנות אפליקציה יישום יישומים	app-window application
+מסוף טרמינל	terminal
+הגדרות	settings cog
+כלי כלים תיקון תחזוקה	wrench hammer tool toolbox
+רובוט	bot robot
+חשמל	plug zap electric
+סוללה	battery
+מפתח מפתחות סיסמה סיסמאות	key password
+מנעול נעול פרטי סודי	lock private
+אבטחה מגן ביטוח	shield security
+נסיעה נסיעות טיול טיולים חופשה	travel plane luggage map
+מטוס טיסה טיסות	plane flight
+מזוודה	luggage
+דרכון	passport id-card
+מלון	hotel
+מכונית רכב אוטו	car
+אוטובוס	bus
+רכבת	train
+אופניים	bike
+אופנוע קטנוע	motorbike moped
+אונייה אוניה ספינה	ship
+סירה מפרש	sailboat
+מפה מפות מיקום	map map-pin location
+מצפן	compass
+עולם כדור ארץ	earth globe world
+דגל	flag
+הר הרים	mountain
+ים גל גלים חוף	waves beach
+עץ עצים יער	tree trees
+צמח צמחים גינה גן השקיה	sprout plant flower garden
+פרח פרחים ורד	flower rose
+עלה	leaf
+שמש	sun
+ירח לילה	moon
+כוכב כוכבים מועדף מועדפים	star favorite
+גשם	rain
+שלג	snow snowflake
+אש להבה	flame fire
+מים טיפה	droplet water
+קשת	rainbow
+כלב	dog
+חתול	cat
+ציפור ציפורים	bird
+דג דגים	fish
+חיה חיות	paw-print animal
+אוכל מזון ארוחה מסעדה	food utensils restaurant
+מתכון מתכונים בישול מטבח	cooking-pot chef-hat cooking
+קפה	coffee
+תה	tea coffee
+יין	wine
+בירה	beer
+עוגה יומולדת	cake birthday
+פיצה	pizza
+פרי פירות תפוח	fruit apple cherry
+ירק ירקות	vegetable carrot
+בריאות רפואה רפואי רופא	health medical stethoscope heart-pulse
+תרופה תרופות כדור	pill medicine
+בית־חולים חולים	hospital
+ספורט אימון כושר	sport dumbbell fitness
+כדורגל	football soccer
+כדורסל	basketball
+ריצה	person-running
+לב אהבה	heart love
+חיוך	smile
+מסיבה אירוע אירועים חגיגה	party party-popper event
+כתר	crown
+גביע פרס פרסים	trophy award
+מדליה	medal
+יומן לוח תאריך	calendar
+שעון שעה זמן	clock watch time
+פעמון תזכורת תזכורות התראה	bell alarm reminder
+חיפוש זכוכית	search
+קישור קישורים	link
+סימנייה סימניה	bookmark
+תג תגית תגיות	tag label
+תרשים גרף נתונים סטטיסטיקה	chart graph data statistics
+טבלה טבלאות גיליון	table sheet spreadsheet
+מטרה יעד	target goal
+רעיון רעיונות נורה	lightbulb idea
+מוח	brain
+מדע מעבדה ניסוי	flask-conical science atom
+מיקרוסקופ	microscope
+טלסקופ	telescope
+חלל טיל	rocket space orbit
+מתמטיקה	math sigma pi
+סרגל מדידה	ruler
+רהיטים רהיט ספה	sofa furniture armchair
+מיטה שינה	bed sleep
+דלת	door
+בגד בגדים חולצה	shirt clothes
+פח אשפה זבל	trash
+מיחזור מחזור	recycle
+מטרייה מטריה	umbrella
+יהלום תכשיט תכשיטים	gem diamond
+עין	eye
+משקפיים	glasses
+יד	hand
+לחיצת	handshake
+אנונימי רוח	ghost
+גולגולת	skull
+חרב	sword
+קסם	wand
+מסגד	mosque
+כנסייה כנסיה	church
+טירה מבצר	castle
+אוהל	tent
+עוגן	anchor
+שיתוף	share
+בדיקה אישור	check
+מידע	info
+אזהרה	alert warning

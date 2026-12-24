@@ -1,6 +1,6 @@
 [package]
 name = "klasor"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2021"
 license = "MIT"
 description = "A clear, fast and familiar file manager for Linux"
@@ -44,4 +44,5 @@ assets = [
   ["data/icons/io.github.idanbarir.Klasor.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
   ["data/io.github.idanbarir.Klasor.metainfo.xml", "usr/share/metainfo/", "644"],
   ["README.md", "usr/share/doc/klasor/", "644"],
+  ["data/symbols/LICENSE", "usr/share/doc/klasor/LICENSE.lucide", "644"],
 ]

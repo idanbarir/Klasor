@@ -11,6 +11,7 @@ mod keys;
 mod ops;
 mod pool;
 mod sidebar;
+mod symbols;
 mod system;
 mod tab;
 mod theme;
@@ -51,10 +52,12 @@ fn show(app: &gtk::Application, p: Vec<PathBuf>) {
         w.last().cloned()
     });
     if let Some(w) = have.filter(|_| !p.is_empty()) {
-        p.into_iter().for_each(|p| w.new_tab(p, true));
+        p.into_iter().for_each(|p| w.show_folder(p));
         return w.window.present();
     }
-    let w = window::Win::new(app, p);
+    // a second window starts empty, not as a copy of the first
+    let first = WINS.with_borrow(|w| w.is_empty());
+    let w = window::Win::new(app, p, first);
     WINS.with_borrow_mut(|v| v.push(w.clone()));
     w.window.present();
 }
