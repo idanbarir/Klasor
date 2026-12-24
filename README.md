@@ -14,6 +14,8 @@ Klasor is meant to need no getting used to: if you have ever used a file manager
 - Three views (icons, list, details), each folder remembering its own view, sorting and size
 - Sorting with folders first or mixed in, and grouping by day or type
 - **Your own sidebar**: lists of folders with your names, colors and icons, placed anywhere, above or below the system folders
+- **Quick look** with Space: PDF, pictures, Word and OpenDocument texts, and plain text, without opening an app
+- **Rename many files at once**: replace text, add text or a date, or number them, with every new name shown before anything happens
 - New folder, copy, cut, paste, move, rename (click a selected name, or F2), trash and restore, all with **undo and redo**
 - Drag and drop between folders, tabs, the path bar, the sidebar and other programs
 - Clear file icons that say what a file is, or the icons of the apps that open them
@@ -48,7 +50,7 @@ Download `klasor_…_amd64.deb` from the [Releases](https://github.com/idanbarir
 ## Build from source
 
 ```bash
-sudo apt install build-essential pkg-config libgtk-4-dev libarchive-dev
+sudo apt install build-essential pkg-config libgtk-4-dev libarchive-dev poppler-utils
 cargo run --release
 ```
 
@@ -61,7 +63,8 @@ cargo run --release
 | Alt+arrows, Backspace | Back, forward, up |
 | Ctrl+C, Ctrl+X, Ctrl+V | Copy, cut, paste |
 | Ctrl+Z, Ctrl+Y | Undo, redo |
-| Ctrl+Shift+N, F2 | New folder, rename |
+| Ctrl+Shift+N, F2 | New folder, rename (one file or many) |
+| Space | Quick look; arrows go to the next file |
 | Delete, Shift+Delete | Trash, delete for good |
 | Ctrl+scroll, Ctrl+plus, Ctrl+minus, Ctrl+0 | Larger or smaller files and text, back to normal |
 | Ctrl+T | New tab, with its path marked for copying |

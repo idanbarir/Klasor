@@ -380,6 +380,69 @@ impl Ops {
         }
         Ok(Step::Moved { from: p.into(), to })
     }
+    /// Gives many files new names, or changes nothing at all. Names may be
+    /// passed from file to file: a becomes b while b becomes a.
+    pub fn rename_all(&self, v: &[(PathBuf, String)], job: &Job) -> Result<Vec<Step>, (PathBuf, Fault)> {
+        use crate::names::{clashes, Clash};
+        let v: Vec<_> = v.iter().filter(|(p, n)| p.file_name().is_some_and(|f| f.to_string_lossy() != *n)).cloned().collect();
+        for ((p, _), c) in v.iter().zip(clashes(&v, |a, b| exists(b) && !only_case(a, b))) {
+            match c {
+                Some(Clash::Bad) => return Err((p.clone(), io::Error::from(ErrorKind::InvalidInput).into())),
+                Some(_) => return Err((p.clone(), io::Error::from(ErrorKind::AlreadyExists).into())),
+                None => self.allow(p).map_err(|e| (p.clone(), e))?,
+            }
+        }
+        // what lies inside a folder goes before the folder itself
+        let mut dirs: std::collections::BTreeMap<_, Vec<(PathBuf, String)>> = Default::default();
+        for x in v {
+            let d = x.0.parent().unwrap().to_path_buf();
+            dirs.entry((std::cmp::Reverse(d.components().count()), d)).or_default().push(x);
+        }
+        let mut steps = vec![];
+        for v in dirs.into_values() {
+            if let Err(e) = self.rename_dir(v, &mut steps, job) {
+                // the names go back to what they were
+                self.undo(&steps, &Job { stop: &AtomicBool::new(false), bytes: job.bytes });
+                return Err(e);
+            }
+        }
+        Ok(steps)
+    }
+    fn rename_dir(&self, mut v: Vec<(PathBuf, String)>, steps: &mut Vec<Step>, job: &Job) -> Result<(), (PathBuf, Fault)> {
+        use std::collections::HashMap;
+        let at: HashMap<PathBuf, usize> = v.iter().enumerate().map(|(i, x)| (x.0.clone(), i)).collect();
+        // who waits for the name of each file
+        let mut waits: HashMap<usize, usize> = HashMap::new();
+        let mut ready = vec![];
+        for (i, (p, n)) in v.iter().enumerate() {
+            match at.get(&p.with_file_name(n)) {
+                Some(j) => drop(waits.insert(*j, i)),
+                None => ready.push(i),
+            }
+        }
+        ready.reverse();
+        let mut done = vec![false; v.len()];
+        let mut next = 0;
+        loop {
+            while let Some(i) = ready.pop() {
+                if job.stop.load(Ordering::Relaxed) {
+                    return Err((v[i].0.clone(), Fault::Stopped));
+                }
+                steps.push(self.rename(&v[i].0, &v[i].1).map_err(|e| (v[i].0.clone(), e))?);
+                done[i] = true;
+                ready.extend(waits.remove(&i));
+            }
+            while done.get(next) == Some(&true) {
+                next += 1;
+            }
+            // only circles are left: one file steps aside for a moment
+            let Some(x) = v.get_mut(next) else { return Ok(()) };
+            let aside = temp_name(x.0.parent().unwrap());
+            steps.push(self.rename(&x.0, &aside.file_name().unwrap().to_string_lossy()).map_err(|e| (x.0.clone(), e))?);
+            x.0 = aside;
+            ready.extend(waits.remove(&next));
+        }
+    }
     fn guard(&self, from: &Path, dir: &Path) -> Res<()> {
         self.allow_into(dir)?;
         let full = |p: &Path| p.canonicalize().unwrap_or(p.into());
@@ -1125,5 +1188,37 @@ mod tests {
         fs::write(t.p("half.zip"), half).unwrap();
         assert!(t.o.unpack(&t.p("half.zip"), &[], &out, None, &CALM).is_err());
         assert_eq!(fs::read_dir(&out).unwrap().count(), 0);
+    }
+    #[test]
+    fn renames_many_or_none() {
+        let t = T::new();
+        let w = t.w();
+        let put = |n: &str| fs::write(w.join(n), n).unwrap();
+        ["a", "b", "c", "1", "2", "3", "x"].iter().for_each(|n| put(n));
+        fs::create_dir(w.join("d")).unwrap();
+        put("d/in");
+        let read = |n: &str| fs::read_to_string(w.join(n)).unwrap();
+        let v = |p: &[(&str, &str)]| p.iter().map(|(a, b)| (w.join(a), b.to_string())).collect::<Vec<_>>();
+        let before = all(&w);
+        let stop = AtomicBool::new(false);
+        let job = Job { stop: &stop, bytes: &|_| {} };
+        // a circle, a chain, and a folder with something inside it
+        let s = t.o.rename_all(&v(&[("a", "b"), ("b", "c"), ("c", "a"), ("1", "2"), ("2", "3"), ("3", "4"), ("d", "e"), ("d/in", "out"), ("x", "x")]), &job).unwrap();
+        assert_eq!(["a", "b", "c", "2", "3", "4", "x", "e/out"].map(read), ["c", "a", "b", "1", "2", "3", "x", "d/in"]);
+        let after = all(&w);
+        let (redo, bad) = t.o.undo(&s, &job);
+        assert!(bad.is_empty());
+        assert_eq!(all(&w), before);
+        assert!(t.o.undo(&redo, &job).1.is_empty());
+        assert_eq!(all(&w), after);
+        t.o.undo(&s, &job);
+        // one name in use, twice the same, or not allowed: nothing moves
+        for p in [&[("a", "q"), ("b", "x")][..], &[("a", "q"), ("b", "q")], &[("a", "q"), ("b", "q/r")], &[("a", "x"), ("x", "x")], &[("a", "q"), ("gone", "w")]] {
+            assert!(t.o.rename_all(&v(p), &job).is_err());
+            assert_eq!(all(&w), before);
+        }
+        stop.store(true, Ordering::Relaxed);
+        assert!(t.o.rename_all(&v(&[("a", "q")]), &job).is_err());
+        assert_eq!(all(&w), before);
     }
 }

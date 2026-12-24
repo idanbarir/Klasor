@@ -45,7 +45,6 @@ pub struct Ui {
 #[derive(Clone, Copy, PartialEq)]
 enum Need {
     Any,
-    One,
     Paste,
     Undo,
     Full,
@@ -784,7 +783,7 @@ impl Win {
             add(b("cut", tr("cut"), "Ctrl+X", false, |w| work::put(w, w.paths(), true)), Some(Need::Any));
             add(b("copy", tr("copy"), "Ctrl+C", false, |w| work::put(w, w.paths(), false)), Some(Need::Any));
             add(b("paste", tr("paste"), "Ctrl+V", false, work::paste), Some(Need::Paste));
-            add(b("ren", tr("rename"), "F2", false, |w| w.tab().rename(w)), Some(Need::One));
+            add(b("ren", tr("rename"), "F2", false, |w| w.tab().rename(w)), Some(Need::Any));
             add(b("trash", tr("delete"), "Delete", false, |w| work::trash(w, w.paths())), Some(Need::Any));
         }
         if self.pick.is_none() {
@@ -829,7 +828,6 @@ impl Win {
         for (b, k) in self.ui().needs.borrow().iter() {
             b.set_sensitive(match k {
                 Need::Any => n > 0,
-                Need::One => n == 1,
                 Need::Paste => paste,
                 Need::Undo => work::can_undo(),
                 Need::Full => len > 0,
@@ -1271,6 +1269,7 @@ impl Win {
         if self.in_archive() && self.pick.is_none() {
             return menu(at, x, y, vec![
                 item_if(one, if e.is_dir { "folder" } else { "open" }, tr("open"), "Enter", on(|w, e| w.open_entry(e))),
+                item("eye", tr("look"), "Space", on(|w, _| { crate::look::open(w); })),
                 Row::Sep,
                 item("mv", tr("extract_sel"), "", on(|w, _| work::extract_picked(w, w.paths()))),
                 item("copy", tr("copy"), "Ctrl+C", on(|w, _| work::copy_out(w, w.paths()))),
@@ -1281,6 +1280,7 @@ impl Win {
         if self.pick.is_some() {
             return menu(at, x, y, vec![
                 item("ok", tr("open"), "Enter", on(|w, _| pick::accept(w))),
+                item("eye", tr("look"), "Space", on(|w, _| { crate::look::open(w); })),
                 item_if(one, "ren", tr("rename"), "F2", on(|w, _| w.tab().rename(w))),
                 item_if(one && e.is_dir, "pin", tr("pin"), "", on(|w, e| sidebar::pin(w, &e.path))),
                 Row::Sep,
@@ -1300,6 +1300,9 @@ impl Win {
             ]);
         }
         let mut r = vec![item(if e.is_dir { "folder" } else { "open" }, title, "Enter", on(|w, _| w.open_selected()))];
+        if has("look") {
+            r.push(item("eye", tr("look"), "Space", on(|w, _| { crate::look::open(w); })));
+        }
         if e.is_dir {
             if has("open_tab") {
                 r.push(item("plus", tr("open_tab"), "", on(|w, _| w.tab().selected().into_iter().filter(|e| e.is_dir).for_each(|e| w.new_tab(e.path, false)))));
@@ -1335,7 +1338,7 @@ impl Win {
             r.push(item("box", tr("compress"), "", on(|w, _| dialogs::compress(w, w.paths()))));
         }
         r.push(Row::Sep);
-        r.push(item_if(one, "ren", tr("rename"), "F2", on(|w, _| w.tab().rename(w))));
+        r.push(item("ren", tr(if one { "rename" } else { "rename_many" }), "F2", on(|w, _| w.tab().rename(w))));
         if has("copy_path") {
             r.push(item_if(one, "link", tr("copy_path"), "", on(|w, e| w.copy_path(&e.path))));
         }
@@ -1555,6 +1558,7 @@ impl Win {
             K::BackSpace => self.up(),
             K::Return | K::KP_Enter if in_files && self.tab().selected().len() > 1 => self.open_selected(),
             _ if in_files => match key.to_unicode() {
+                Some(' ') => return self.tab().type_ahead(' ') || crate::look::open(self),
                 Some(c) if !c.is_control() => return self.tab().type_ahead(c),
                 _ => return false,
             },

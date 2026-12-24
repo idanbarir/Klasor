@@ -36,8 +36,7 @@ fn bucket(px: i32) -> i32 {
 pub async fn get(e: &Entry, px: i32) -> Option<gdk::Texture> {
     let (p, ext, size, mtime, b) = (e.path.clone(), e.ext(), e.size, e.mtime, bucket(px));
     let (w, h, rs, alpha, bytes) = crate::pool::run(move || make(&p, &ext, size, mtime, b)).await??;
-    let f = if alpha { gdk::MemoryFormat::R8g8b8a8 } else { gdk::MemoryFormat::R8g8b8 };
-    let t: gdk::Texture = glib::object::Cast::upcast(gdk::MemoryTexture::new(w, h, f, &bytes, rs));
+    let t = texture(w, h, rs, alpha, &bytes);
     MEM.with_borrow_mut(|m| {
         m.tick += 1;
         if m.map.len() >= KEEP {
@@ -52,20 +51,33 @@ pub async fn get(e: &Entry, px: i32) -> Option<gdk::Texture> {
 }
 type Raw = (i32, i32, usize, bool, glib::Bytes);
 fn make(p: &Path, ext: &str, size: u64, mtime: i64, px: i32) -> Option<Raw> {
-    let b = shared(p, mtime, px).or_else(|| {
-        if format::kind(ext).key != "k_image" || size > 80 << 20 {
-            return None;
-        }
-        let (_, w, h) = Pixbuf::file_info(p)?;
-        // a tiny file can claim to be gigantic; svg has no pixels of its own
-        if ext != "svg" && w as i64 * h as i64 > 200_000_000 {
-            return None;
-        }
-        let k = if ext == "svg" { px } else { px.min(w.max(h)) };
-        let b = Pixbuf::from_file_at_scale(p, k, k, true).ok()?;
-        b.apply_embedded_orientation().or(Some(b))
-    })?;
-    Some((b.width(), b.height(), b.rowstride() as usize, b.has_alpha(), b.read_pixel_bytes()))
+    shared(p, mtime, px).map(raw).or_else(|| picture(p, ext, size, px))
+}
+fn raw(b: Pixbuf) -> Raw {
+    (b.width(), b.height(), b.rowstride() as usize, b.has_alpha(), b.read_pixel_bytes())
+}
+fn picture(p: &Path, ext: &str, size: u64, px: i32) -> Option<Raw> {
+    if format::kind(ext).key != "k_image" || size > 80 << 20 {
+        return None;
+    }
+    let (_, w, h) = Pixbuf::file_info(p)?;
+    // a tiny file can claim to be gigantic; svg has no pixels of its own
+    if ext != "svg" && w as i64 * h as i64 > 200_000_000 {
+        return None;
+    }
+    let k = if ext == "svg" { px } else { px.min(w.max(h)) };
+    let b = Pixbuf::from_file_at_scale(p, k, k, true).ok()?;
+    Some(raw(b.apply_embedded_orientation().unwrap_or(b)))
+}
+/// A picture as large as the screen can show, for looking at one at a time.
+pub async fn large(e: &Entry) -> Option<gdk::Texture> {
+    let (p, ext, size) = (e.path.clone(), e.ext(), e.size);
+    let (w, h, rs, alpha, bytes) = crate::pool::run(move || picture(&p, &ext, size, 2600)).await??;
+    Some(texture(w, h, rs, alpha, &bytes))
+}
+fn texture(w: i32, h: i32, rs: usize, alpha: bool, b: &glib::Bytes) -> gdk::Texture {
+    let f = if alpha { gdk::MemoryFormat::R8g8b8a8 } else { gdk::MemoryFormat::R8g8b8 };
+    glib::object::Cast::upcast(gdk::MemoryTexture::new(w, h, f, b, rs))
 }
 fn shared(p: &Path, mtime: i64, px: i32) -> Option<Pixbuf> {
     let uri = glib::filename_to_uri(p, None).ok()?;

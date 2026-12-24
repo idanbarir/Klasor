@@ -9,7 +9,7 @@ use crate::ui::*;
 use crate::window::Win;
 use crate::{desktop, facts, format, pick, sidebar, system, theme, thumbs};
 use gtk::prelude::*;
-use gtk::{gio, glib, pango};
+use gtk::{gdk, gio, glib, pango};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -146,6 +146,245 @@ pub fn compress(w: &Rc<Win>, p: Vec<std::path::PathBuf>) {
     d.cancel();
     d.window.present();
     e.grab_focus();
+}
+/// New names for several files, shown before anything happens.
+pub fn rename_many(w: &Rc<Win>, v: Vec<Entry>) {
+    use crate::names::{self, How};
+    let d = Dialog::new(&w.window, &trn("rn_title", format::group(v.len())), 680);
+    let mode = Rc::new(Cell::new(0));
+    let modes: Rc<Vec<gtk::Button>> = Rc::new(["rn_replace", "rn_add", "rn_new"].iter().map(|k| css(gtk::Button::with_label(tr(k)), "seg")).collect());
+    let top = hbox(6);
+    modes.iter().for_each(|b| top.append(b));
+    d.body.append(&top);
+    let entry = |name: &str| {
+        let e = gtk::Entry::new();
+        e.set_activates_default(true);
+        describe(&e, tr(name));
+        e
+    };
+    let pair = |a: (&str, &gtk::Entry), b: Option<(&str, &gtk::Entry)>| {
+        let h = hbox(12);
+        h.set_homogeneous(true);
+        for (k, e) in [Some(a), b].into_iter().flatten() {
+            let v = vbox(4);
+            v.append(&css(label(tr(k)), "bold"));
+            v.append(&field(e));
+            h.append(&v);
+        }
+        h
+    };
+    let (find, with) = (entry("rn_find"), entry("rn_with"));
+    let (before, after) = (entry("rn_before"), entry("rn_after"));
+    let text = entry("rn_text");
+    let case = gtk::CheckButton::with_label(tr("rn_case"));
+    // right to left, GTK would walk these the wrong way round
+    for (a, b) in [(&find, &with), (&before, &after)] {
+        for (e, to, on) in [(a, b, gdk::Key::Tab), (b, a, gdk::Key::ISO_Left_Tab)] {
+            let (k, to) = (gtk::EventControllerKey::new(), to.downgrade());
+            k.set_propagation_phase(gtk::PropagationPhase::Capture);
+            k.connect_key_pressed(move |_, key, _, _| match to.upgrade() {
+                Some(to) if key == on => {
+                    to.grab_focus();
+                    glib::Propagation::Stop
+                }
+                _ => glib::Propagation::Proceed,
+            });
+            e.add_controller(k);
+        }
+    }
+    let pages = [vbox(8), vbox(8), vbox(8)];
+    pages[0].append(&pair(("rn_find", &find), Some(("rn_with", &with))));
+    pages[0].append(&case);
+    pages[1].append(&pair(("rn_before", &before), Some(("rn_after", &after))));
+    pages[2].append(&pair(("rn_text", &text), None));
+    for p in &pages {
+        p.set_margin_top(8);
+        d.body.append(p);
+    }
+    // things to put in: they are written in the user's language in between
+    const PARTS: [(&str, &str); 4] = [("rn_n", names::NUMBER), ("rn_date", names::DATE), ("rn_today", names::TODAY), ("rn_name", names::NAME)];
+    let last = Rc::new(RefCell::new(after.clone()));
+    for e in [&before, &after, &text] {
+        let (l, e2) = (last.clone(), e.downgrade());
+        let f = gtk::EventControllerFocus::new();
+        f.connect_enter(move |_| if let Some(e) = e2.upgrade() { l.replace(e); });
+        e.add_controller(f);
+    }
+    let parts = hbox(6);
+    let hint = css(label(tr("rn_put")), "dim");
+    parts.append(&hint);
+    let mut old_name = None;
+    for (k, _) in PARTS {
+        let l = last.clone();
+        let b = css(button("", Some(tr(k)), "", move || {
+            let e = l.borrow().clone();
+            let mut at = e.position();
+            e.delete_selection();
+            at = at.min(e.text().chars().count() as i32);
+            e.insert_text(&format!("{{{}}}", tr(k)), &mut at);
+            e.grab_focus_without_selecting();
+            e.set_position(at);
+        }), "seg");
+        parts.append(&b);
+        old_name = Some(b);
+    }
+    d.body.append(&parts);
+    let start = entry("rn_start");
+    start.set_text("1");
+    start.set_max_length(6);
+    start.set_width_chars(5);
+    start.set_input_purpose(gtk::InputPurpose::Digits);
+    let from = hbox(8);
+    from.append(&label(tr("rn_start")));
+    let f = field(&start);
+    f.set_hexpand(false);
+    from.append(&f);
+    let o = css(label(tr("rn_order")), "dim small");
+    from.append(&o);
+    d.body.append(&from);
+
+    let store = gio::ListStore::new::<glib::BoxedAnyObject>();
+    let fac = gtk::SignalListItemFactory::new();
+    fac.connect_setup(|_, o| {
+        let o = o.downcast_ref::<gtk::ListItem>().unwrap();
+        o.set_activatable(false);
+        o.set_focusable(false);
+        let h = hbox(8);
+        let half = || {
+            let l = name_label("");
+            l.set_ellipsize(pango::EllipsizeMode::Middle);
+            l.set_hexpand(true);
+            l.set_width_chars(8);
+            l
+        };
+        let (a, b, why) = (css(half(), "dim"), half(), css(name_label(""), "warn small"));
+        let sides = hbox(18);
+        sides.set_homogeneous(true);
+        sides.set_hexpand(true);
+        let n = hbox(8);
+        n.append(&css(crate::icons::Glyph::sized(if crate::i18n::rtl() { "back" } else { "fwd" }, 13), "dim"));
+        n.append(&b);
+        n.append(&why);
+        sides.append(&a);
+        sides.append(&n);
+        h.append(&sides);
+        o.set_child(Some(&h));
+    });
+    type Line = (String, String, Option<names::Clash>);
+    fac.connect_bind(|_, o| {
+        let o = o.downcast_ref::<gtk::ListItem>().unwrap();
+        let x = o.item().and_downcast::<glib::BoxedAnyObject>().unwrap();
+        let (old, new, clash) = &*x.borrow::<Line>();
+        let sides = o.child().and_then(|h| h.first_child()).unwrap();
+        let a = sides.first_child().and_downcast::<gtk::Label>().unwrap();
+        let why = sides.last_child().and_then(|n| n.last_child()).and_downcast::<gtk::Label>().unwrap();
+        let b = why.prev_sibling().and_downcast::<gtk::Label>().unwrap();
+        a.set_text(&format::isolate(old));
+        b.set_text(&format::isolate(new));
+        for (c, on) in [("bold", old != new), ("dim", old == new)] {
+            if on { b.add_css_class(c) } else { b.remove_css_class(c) }
+        }
+        why.set_visible(clash.is_some());
+        why.set_text(clash.map_or("", |c| tr(match c {
+            names::Clash::Bad => "f_name",
+            names::Clash::Taken => "f_taken",
+            names::Clash::Twice => "rn_twice",
+        })));
+    });
+    let lv = css(gtk::ListView::new(Some(gtk::NoSelection::new(Some(store.clone()))), Some(fac)), "names");
+    describe(&lv, tr("rn_preview"));
+    let sc = css(gtk::ScrolledWindow::new(), "framed");
+    sc.set_child(Some(&lv));
+    sc.set_vexpand(true);
+    sc.set_min_content_height(250);
+    sc.set_margin_top(6);
+    d.body.append(&sc);
+    let sum = css(label(""), "dim");
+    d.body.append(&sum);
+
+    let v = Rc::new(v);
+    // names already in those folders, read aside so that nothing waits
+    let taken: Rc<RefCell<std::collections::HashSet<std::path::PathBuf>>> = Rc::default();
+    let result: Rc<RefCell<Vec<(std::path::PathBuf, String)>>> = Rc::default();
+    let go: Rc<RefCell<Option<gtk::Button>>> = Rc::default();
+    let show: Rc<dyn Fn()> = {
+        let (find, with, before, after, text, case, start) = (find.clone(), with.clone(), before.clone(), after.clone(), text.clone(), case.clone(), start.clone());
+        let (v, taken, result, go, mode, from) = (v.clone(), taken.clone(), result.clone(), go.clone(), mode.clone(), from.clone());
+        Rc::new(move || {
+            let get = |e: &gtk::Entry| PARTS.iter().fold(e.text().to_string(), |s, (k, t)| s.replace(&format!("{{{}}}", tr(k)), t));
+            let how = match mode.get() {
+                0 => How::Replace { find: find.text().into(), with: with.text().into(), case: case.is_active() },
+                1 => How::Add { before: get(&before), after: get(&after) },
+                _ => How::New { text: get(&text) },
+            };
+            from.set_visible(match &how {
+                How::Replace { .. } => false,
+                How::Add { before, after } => before.contains(names::NUMBER) || after.contains(names::NUMBER),
+                How::New { .. } => true,
+            });
+            let old: Vec<names::Old> = v.iter().map(|e| names::Old { name: &e.name, is_dir: e.is_dir, mtime: e.mtime }).collect();
+            let new = names::plan(&old, &how, start.text().trim().parse().unwrap_or(1));
+            let all: Vec<_> = v.iter().map(|e| e.path.clone()).zip(new).collect();
+            let bad = names::clashes(&all, |_, to| taken.borrow().contains(to));
+            let items: Vec<glib::BoxedAnyObject> = v.iter().zip(&all).zip(&bad).map(|((e, (_, n)), c)| glib::BoxedAnyObject::new((e.name.clone(), n.clone(), *c))).collect();
+            store.splice(0, store.n_items(), &items);
+            let (n, b) = (v.iter().zip(&all).filter(|(e, a)| e.name != a.1).count(), bad.iter().flatten().count());
+            sum.set_text(&if b > 0 { crate::i18n::count("rn_bad1", "rn_bad", b) } else if n == 0 { tr("rn_sum0").into() } else { crate::i18n::count("rn_sum1", "rn_sum", n) });
+            if b > 0 { sum.add_css_class("warn") } else { sum.remove_css_class("warn") }
+            if let Some(g) = &*go.borrow() {
+                g.set_sensitive(n > 0 && b == 0);
+            }
+            result.replace(all);
+        })
+    };
+    let turn = {
+        let (modes, pages, mode, show, parts, last) = (modes.clone(), pages.clone(), mode.clone(), show.clone(), parts.clone(), last.clone());
+        let (find, after, text) = (find.clone(), after.clone(), text.clone());
+        move |k: usize| {
+            mode.set(k);
+            for (i, (b, p)) in modes.iter().zip(&pages).enumerate() {
+                if i == k { b.add_css_class("on") } else { b.remove_css_class("on") }
+                p.set_visible(i == k);
+            }
+            parts.set_visible(k > 0);
+            // adding keeps the old name anyway
+            if let Some(b) = &old_name {
+                b.set_visible(k == 2);
+            }
+            let e = [&find, &after, &text][k];
+            if k > 0 {
+                last.replace(e.clone());
+            }
+            e.grab_focus();
+            show();
+        }
+    };
+    for (i, b) in modes.iter().enumerate() {
+        let t = turn.clone();
+        b.connect_clicked(move |_| t(i));
+    }
+    for e in [&find, &with, &before, &after, &text, &start] {
+        let s = show.clone();
+        e.connect_changed(move |_| s());
+    }
+    let s = show.clone();
+    case.connect_toggled(move |_| s());
+    let (w2, r) = (w.clone(), result);
+    d.go(tr("rename"), move || crate::work::rename_all(&w2, r.take()));
+    go.replace(d.buttons.last_child().and_downcast());
+    d.cancel();
+    turn(0);
+    let dirs: std::collections::HashSet<_> = v.iter().filter_map(|e| e.path.parent().map(|p| p.to_path_buf())).collect();
+    let alive = d.window.downgrade();
+    glib::spawn_future_local(async move {
+        let all = crate::pool::run(move || dirs.iter().filter_map(|d| std::fs::read_dir(d).ok()).flatten().flatten().map(|e| e.path()).collect()).await;
+        if let (Some(a), Some(_)) = (all, alive.upgrade()) {
+            taken.replace(a);
+            show();
+        }
+    });
+    d.window.present();
+    find.grab_focus();
 }
 pub fn add_folder(w: &Rc<Win>, k: usize) {
     let mut r = pick::Request::new(pick::Kind::Open { many: true, dirs: true }, tr("choose_folder"));
@@ -695,7 +934,7 @@ pub fn properties(w: &Rc<Win>, e: &Entry) {
 
 const SECTIONS: &[&str] = &["s_look", "s_files", "s_mouse", "s_menu", "s_side", "s_apps", "s_about"];
 /// Actions of the right-click menu that can be switched off.
-pub const MENU: &[&str] = &["open_with", "open_tab", "terminal", "move_to", "copy_to", "extract", "compress", "pin", "copy_path", "delete_perm", "properties"];
+pub const MENU: &[&str] = &["look", "open_with", "open_tab", "terminal", "move_to", "copy_to", "extract", "compress", "pin", "copy_path", "delete_perm", "properties"];
 
 struct Set {
     w: Rc<Win>,

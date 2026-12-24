@@ -740,7 +740,7 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
 name = "klasor"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "async-channel",
  "gdk4-wayland",
@@ -749,6 +749,7 @@ dependencies = [
  "libc",
  "lofty",
  "lopdf",
+ "roxmltree",
  "serde",
  "serde_json",
  "tempfile",
@@ -1032,6 +1033,15 @@ name = "rangemap"
 version = "1.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29c02dfcabcb2d496f41c9cdf9d5a33e115455225c68012e1a98f589e04dbffd"
+
+[[package]]
+name = "roxmltree"
+version = "0.21.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4a9cd7b33b8883867a277a43930e18c9ba8a6e0c4950fddc95e4bab50609787a"
+dependencies = [
+ "memchr",
+]
 
 [[package]]
 name = "rustix"

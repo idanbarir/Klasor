@@ -378,6 +378,9 @@ impl Tab {
             return;
         }
         let s = self.selected();
+        if s.len() > 1 {
+            return crate::dialogs::rename_many(w, s);
+        }
         let [e] = &s[..] else { return };
         let i = gtk::BitsetIter::init_first(&self.sel.selection()).map_or(0, |x| x.1);
         let Some(cell) = self.cells.borrow().iter().find(|c| c.0.upgrade().is_some_and(|l| l.item().is_some() && l.position() == i)).and_then(|c| c.1.upgrade()) else { return };
@@ -461,7 +464,7 @@ impl Tab {
             v.set_enable_rubberband(on);
         }
     }
-    fn go_to(&self, i: u32) {
+    pub fn go_to(&self, i: u32) {
         let f = gtk::ListScrollFlags::SELECT | gtk::ListScrollFlags::FOCUS;
         let c = self.scroll.child();
         if let Some(v) = c.and_downcast_ref::<gtk::ColumnView>() {

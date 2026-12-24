@@ -1,6 +1,6 @@
 [package]
 name = "klasor"
-version = "0.4.1"
+version = "0.5.0"
 edition = "2021"
 license = "MIT"
 description = "A clear, fast and familiar file manager for Linux"
@@ -23,6 +23,7 @@ lopdf = { version = "0.36", default-features = false }
 gdk4-wayland = "0.9"
 gdk4-x11 = { version = "0.9", features = ["xlib"] }
 x11 = { version = "2", features = ["xlib"] }
+roxmltree = "0.21.3"
 
 [dev-dependencies]
 tempfile = "3"
@@ -36,7 +37,7 @@ codegen-units = 1
 name = "klasor"
 section = "utils"
 priority = "optional"
-depends = "$auto"
+depends = "$auto, poppler-utils"
 extended-description = """\
 Klasor is a file manager with tabs, a sidebar you arrange yourself, clear file \
 icons and undo for everything. It never overwrites a file and protects system \

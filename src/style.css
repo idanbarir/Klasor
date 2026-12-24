@@ -158,3 +158,13 @@ window.klasor.csd{border-radius:12px;}
 .info .title{min-height:1.5em;}
 .klasor .field button.clear{padding:3px;min-height:0;min-width:0;border-radius:6px;color:@k_dim;}
 .klasor .tab glyph.own{color:@k_acc;}
+.klasor .warn{color:@k_bad;}
+.klasor listview.names{background:none;color:@k_ink;padding:4px;}
+.klasor listview.names>row{padding:4px 8px;border-radius:6px;}
+.klasor listview.names>row:hover{background:none;}
+.look{background:@k_chrome;}
+.klasor .look .page{background:#fff;box-shadow:0 1px 5px rgba(0,0,0,.35);}
+.klasor .look textview,.klasor .look textview text{background:@k_bg;color:@k_ink;}
+.look .counter{background:@k_ink;color:@k_bg;border-radius:8px;padding:4px 11px;opacity:.88;}
+.look .card{background:@k_bg;border-radius:14px;padding:22px;}
+.klasor .look textview{font-size:1.12em;}

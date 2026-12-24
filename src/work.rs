@@ -674,6 +674,37 @@ pub fn rename(w: &Rc<Win>, p: PathBuf, name: String) {
     });
 }
 
+/// Many at once; undone together too.
+pub fn rename_all(w: &Rc<Win>, v: Vec<(PathBuf, String)>) {
+    let p: Vec<PathBuf> = v.iter().map(|x| x.0.clone()).collect();
+    if v.is_empty() || sealed(w, &p) {
+        return;
+    }
+    careful(w, &p, move |w| {
+        let v = v.clone();
+        run(w, tr("work_other").into(), |_| 0, move |o, j, _| match o.rename_all(&v, j) {
+            Ok(steps) => Report { steps, bad: vec![] },
+            Err(e) => Report { steps: vec![], bad: vec![e] },
+        }, |w, r| {
+            if !r.bad.is_empty() {
+                return complain(w, &r.bad);
+            }
+            let mut to = vec![];
+            for s in &r.steps {
+                if let Step::Moved { from, to: t } = s {
+                    if t.is_dir() {
+                        w.follow(from, t);
+                    }
+                    to.push(t.clone());
+                }
+            }
+            w.select_in(&w.dir(), to);
+            w.toast_undo(&trn("done_renames", r.steps.len()));
+            remember(r.steps);
+        });
+    });
+}
+
 fn back(w: &Rc<Win>, redo: bool) {
     // one at a time: undoing under a running job would mix them up
     if busy() {
