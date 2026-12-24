@@ -18,13 +18,15 @@ pub struct Entry {
     pub mtime: i64,
     /// Folder it was found in, for search results.
     pub found_in: Option<String>,
+    /// The words in it that were looked for.
+    pub hit: Option<Arc<crate::find::Hit>>,
     pub key: glib::FilenameCollationKey,
     /// The heading it stands under, when the list is grouped.
     pub group: Option<(i64, String)>,
 }
 impl Entry {
     pub fn same(&self, o: &Entry) -> bool {
-        self.path == o.path && self.size == o.size && self.mtime == o.mtime && self.is_dir == o.is_dir && self.group == o.group && self.found_in == o.found_in
+        self.path == o.path && self.size == o.size && self.mtime == o.mtime && self.is_dir == o.is_dir && self.group == o.group && self.found_in == o.found_in && self.hit == o.hit
     }
     pub fn ext(&self) -> String {
         if self.is_dir { String::new() } else { format::ext(&self.name) }
@@ -43,7 +45,7 @@ impl Entry {
     /// Something inside an archive; `file` is the archive.
     fn packed(file: &Path, i: &pack::Item) -> Entry {
         let name = i.path.file_name().map_or(String::new(), |s| s.to_string_lossy().into_owned());
-        Entry { key: glib::FilenameCollationKey::from(name.as_str()), name, path: file.join(&i.path), is_dir: i.what == pack::What::Dir, is_link: matches!(i.what, pack::What::Link(_)), size: i.size, mtime: i.mtime, found_in: None, group: None }
+        Entry { key: glib::FilenameCollationKey::from(name.as_str()), name, path: file.join(&i.path), is_dir: i.what == pack::What::Dir, is_link: matches!(i.what, pack::What::Link(_)), size: i.size, mtime: i.mtime, found_in: None, hit: None, group: None }
     }
     pub fn new(path: PathBuf) -> Entry {
         if let Some(i) = pack::recall(&path) {
@@ -51,7 +53,7 @@ impl Entry {
         }
         let name = path.file_name().map_or("/".into(), |s| s.to_string_lossy().into_owned());
         let is_link = path.is_symlink();
-        let mut e = Entry { key: glib::FilenameCollationKey::from(name.as_str()), name, path, is_dir: false, is_link, size: 0, mtime: 0, found_in: None, group: None };
+        let mut e = Entry { key: glib::FilenameCollationKey::from(name.as_str()), name, path, is_dir: false, is_link, size: 0, mtime: 0, found_in: None, hit: None, group: None };
         e.stat();
         e
     }
@@ -87,7 +89,7 @@ pub fn load(dir: &Path, stop: &AtomicBool, send: impl Fn(Loaded)) {
     for d in rd.flatten() {
         let name = d.file_name().to_string_lossy().into_owned();
         let t = d.file_type().ok();
-        v.push(Entry { key: glib::FilenameCollationKey::from(name.as_str()), name, path: d.path(), is_dir: t.is_some_and(|t| t.is_dir()), is_link: t.is_some_and(|t| t.is_symlink()), size: 0, mtime: 0, found_in: None, group: None });
+        v.push(Entry { key: glib::FilenameCollationKey::from(name.as_str()), name, path: d.path(), is_dir: t.is_some_and(|t| t.is_dir()), is_link: t.is_some_and(|t| t.is_symlink()), size: 0, mtime: 0, found_in: None, hit: None, group: None });
     }
     let (start, mut early) = (Instant::now(), false);
     for i in 0..v.len() {
@@ -113,12 +115,14 @@ fn once<'a>(l: impl Iterator<Item = &'a pack::Item>) -> impl Iterator<Item = &'a
 pub const MAX_FOUND: usize = 5000;
 /// Looks for names containing `q` under `dir`, sending results in batches.
 pub fn search(dir: &Path, q: &str, hidden: bool, stop: &AtomicBool, send: impl Fn(Vec<Entry>)) {
-    let q = q.to_lowercase();
+    let (q, plain) = (q.to_lowercase(), crate::find::fold(q));
+    // also without vowel points and accents
+    let has = |n: &str| n.to_lowercase().contains(&q) || !plain.trim().is_empty() && crate::find::fold(n).contains(plain.trim());
     if let Some((file, inner)) = pack::split(dir) {
         let Ok(l) = pack::list(&file, stop) else { return };
         let hits = l.iter().filter(|i| i.path != inner && i.path.starts_with(&inner) && i.path.file_name().is_some_and(|n| {
             let n = n.to_string_lossy();
-            (hidden || !n.starts_with('.')) && n.to_lowercase().contains(&q)
+            (hidden || !n.starts_with('.')) && has(&n)
         }));
         return send(once(hits).take(MAX_FOUND).map(|i| {
             let mut e = Entry::packed(&file, i);
@@ -141,7 +145,7 @@ pub fn search(dir: &Path, q: &str, hidden: bool, stop: &AtomicBool, send: impl F
             if f.file_type().is_ok_and(|t| t.is_dir()) {
                 todo.push_back(f.path());
             }
-            if name.to_lowercase().contains(&q) {
+            if has(&name) {
                 let mut e = Entry::new(f.path());
                 e.found_in = Some(d.file_name().map_or("/".into(), |s| s.to_string_lossy().into_owned()));
                 batch.push(e);

@@ -23,6 +23,8 @@ struct Look {
     page: gtk::Label,
     /// The marked files, if there were several; otherwise all of the folder.
     some: Vec<Entry>,
+    /// What was searched for inside files, to be marked in the text.
+    terms: crate::find::Terms,
     at: Cell<u32>,
     entry: RefCell<Entry>,
     work: RefCell<Vec<glib::JoinHandle<()>>>,
@@ -75,6 +77,7 @@ pub fn open(w: &Rc<Win>) -> bool {
         stage,
         page,
         some: if s.len() > 1 { s } else { vec![] },
+        terms: if w.tab().inside() { crate::find::Terms::new(&w.tab().query.borrow()) } else { Default::default() },
         at: Cell::new(at),
         entry: RefCell::new(e),
         work: RefCell::default(),
@@ -274,6 +277,25 @@ impl Look {
         put(&v.buffer());
         let b = v.buffer();
         b.place_cursor(&b.start_iter());
+        if !self.terms.none() {
+            let spans = self.terms.spans(&b.text(&b.start_iter(), &b.end_iter(), true));
+            let t = gtk::TextTag::new(None);
+            let (back, ink) = if crate::theme::dark() { ("#6b5510", "#ffffff") } else { ("#ffe38a", "#1c1c1c") };
+            t.set_background(Some(back));
+            t.set_foreground(Some(ink));
+            b.tag_table().add(&t);
+            for (x, y) in &spans {
+                b.apply_tag(&t, &b.iter_at_offset(*x as i32), &b.iter_at_offset(*y as i32));
+            }
+            if let Some((x, _)) = spans.first() {
+                let m = b.create_mark(None, &b.iter_at_offset(*x as i32), true);
+                let v = v.downgrade();
+                // once the lines have their places
+                glib::timeout_add_local_once(std::time::Duration::from_millis(150), move || if let Some(v) = v.upgrade() {
+                    v.scroll_to_mark(&m, 0., true, 0., 0.3);
+                });
+            }
+        }
         let s = gtk::ScrolledWindow::new();
         s.set_child(Some(&v));
         s.set_vexpand(true);
@@ -334,11 +356,20 @@ impl Look {
         // the width each page was drawn at; 0 is not drawn
         let drawn: Rc<RefCell<Vec<i32>>> = Rc::new(RefCell::new(vec![0; n]));
         let (l, e, col2) = (Rc::downgrade(self), e.clone(), col.downgrade());
+        // to the page where the words were found
+        let to = Cell::new(e.hit.as_ref().map_or(0, |h| h.page as usize).min(n));
         let update = Rc::new(move |a: &gtk::Adjustment| {
             let (Some(l), Some(col)) = (l.upgrade(), col2.upgrade()) else { return };
             let (top, high) = (a.value(), a.page_size());
             if high < 2. || col.width() < 2 {
                 return;
+            }
+            if to.get() > 0 {
+                if let Some(r) = pages[to.get() - 1].compute_bounds(&col).filter(|_| a.upper() > high) {
+                    to.set(0);
+                    // comes back here with the new place
+                    return a.set_value(r.y() as f64);
+                }
             }
             let mut now = 0;
             let scale = l.window.scale_factor();
@@ -410,7 +441,7 @@ fn find(e: &Entry, kind: &str) -> Found {
     let known = matches!(kind, "k_text" | "k_code" | "k_web");
     // a file of an unknown kind may still be text
     if known || (kind == "k_file" || ext == "desktop") && e.size < 4 << 20 {
-        if let Some((s, more)) = doc::plain(&e.path) {
+        if let Some((s, more)) = doc::plain(&e.path, doc::MAX_TEXT) {
             return Found::Text(s, !(kind == "k_text" && !matches!(ext.as_str(), "csv" | "tsv" | "log" | "conf" | "ini" | "cfg")), more);
         }
     }

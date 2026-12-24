@@ -1,6 +1,6 @@
 [package]
 name = "klasor"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2021"
 license = "MIT"
 description = "A clear, fast and familiar file manager for Linux"
@@ -24,6 +24,7 @@ gdk4-wayland = "0.9"
 gdk4-x11 = { version = "0.9", features = ["xlib"] }
 x11 = { version = "2", features = ["xlib"] }
 roxmltree = "0.21.3"
+unicode-normalization = "0.1.26"
 
 [dev-dependencies]
 tempfile = "3"

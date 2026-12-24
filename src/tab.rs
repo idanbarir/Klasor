@@ -2,7 +2,7 @@
 
 use crate::config::{self, View};
 use crate::files::{self, Entry, Loaded, Stop};
-use crate::i18n::{count, tr};
+use crate::i18n::{count, tr, trn};
 use crate::icons::FileIcon;
 use crate::ui::*;
 use crate::window::Win;
@@ -13,7 +13,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -31,6 +31,11 @@ pub struct Tab {
     pub head: gtk::Box,
     name: gtk::Label,
     path: gtk::Label,
+    /// Above search results: names or contents.
+    pub seek: gtk::Box,
+    pub seek_names: gtk::Button,
+    pub seek_inside: gtk::Button,
+    seek_note: gtk::Label,
     /// Half the room: fewer columns.
     pub half: Cell<bool>,
     /// Not the one that keys and buttons work on.
@@ -166,6 +171,17 @@ impl Tab {
         let pane = vbox(0);
         pane.set_size_request(150, -1);
         pane.append(&head);
+        let seek = css(hbox(6), "seek");
+        seek.append(&css(label(tr("seek_in")), "dim"));
+        let seek_names = css(gtk::Button::with_label(tr("seek_names")), "seg");
+        let seek_inside = css(gtk::Button::with_label(tr("seek_inside")), "seg");
+        let seek_note = css(name_label(""), "dim small");
+        seek_note.set_margin_start(6);
+        seek.append(&seek_names);
+        seek.append(&seek_inside);
+        seek.append(&seek_note);
+        seek.set_visible(false);
+        pane.append(&seek);
         pane.append(&root);
         Rc::new(Tab {
             root,
@@ -173,6 +189,10 @@ impl Tab {
             head,
             name,
             path,
+            seek,
+            seek_names,
+            seek_inside,
+            seek_note,
             half: Cell::new(false),
             aside: Cell::new(false),
             scroll,
@@ -245,6 +265,12 @@ impl Tab {
         let (dir, q) = (self.dir(), self.query.borrow().trim().to_string());
         let hidden = config::get(|c| c.hidden);
         self.state.set(State::Loading);
+        let inside = self.inside();
+        self.seek.set_visible(!q.is_empty() && crate::pack::split(&dir).is_none());
+        for (b, on) in [(&self.seek_names, !inside), (&self.seek_inside, inside)] {
+            if on { b.add_css_class("on") } else { b.remove_css_class("on") }
+        }
+        self.seek_note.set_text("");
         let (tab, win, my) = (self.clone(), w.clone(), stop.clone());
         if q.is_empty() {
             let (tx, rx) = async_channel::unbounded();
@@ -278,7 +304,20 @@ impl Tab {
             self.monitor.take();
             self.all.borrow_mut().clear();
             let (tx, rx) = async_channel::unbounded();
-            std::thread::spawn(move || files::search(&dir, &q, hidden, &stop, |b| { let _ = tx.send_blocking(b); }));
+            if inside {
+                let seen: Arc<AtomicU64> = Arc::default();
+                let s = seen.clone();
+                std::thread::spawn(move || crate::find::contents(&dir, &q, hidden, &stop, &s, move |e| { let _ = tx.send_blocking(vec![e]); }));
+                // how far it got
+                let (t, my) = (Rc::downgrade(self), my.clone());
+                glib::timeout_add_local(std::time::Duration::from_millis(250), move || {
+                    let Some(t) = t.upgrade().filter(|_| !my.load(Ordering::Relaxed)) else { return glib::ControlFlow::Break };
+                    t.seek_note.set_text(&trn("seek_seen", format::group(seen.load(Ordering::Relaxed) as usize)));
+                    if t.state.get() == State::Loading { glib::ControlFlow::Continue } else { glib::ControlFlow::Break }
+                });
+            } else {
+                std::thread::spawn(move || files::search(&dir, &q, hidden, &stop, |b| { let _ = tx.send_blocking(b); }));
+            }
             glib::spawn_future_local(async move {
                 tab.show(&win);
                 while let Ok(b) = rx.recv().await {
@@ -286,6 +325,14 @@ impl Tab {
                         return;
                     }
                     tab.all.borrow_mut().extend(b);
+                    // what gathered meanwhile is shown in one go
+                    glib::timeout_future(std::time::Duration::from_millis(60)).await;
+                    while let Ok(b) = rx.try_recv() {
+                        tab.all.borrow_mut().extend(b);
+                    }
+                    if my.load(Ordering::Relaxed) {
+                        return;
+                    }
                     tab.show(&win);
                 }
                 if !my.load(Ordering::Relaxed) {
@@ -294,6 +341,10 @@ impl Tab {
                 }
             });
         }
+    }
+    /// Is it the contents of files that are searched now?
+    pub fn inside(&self) -> bool {
+        config::get(|c| c.search_inside) && !self.query.borrow().trim().is_empty() && crate::pack::split(&self.dir()).is_none()
     }
     /// Follows changes made by other programs.
     fn watch(self: &Rc<Self>, w: &Rc<Win>, dir: &Path) {
@@ -387,7 +438,7 @@ impl Tab {
             State::Broken => (tr("f_archive"), ""),
             _ if search && busy => (tr("searching"), ""),
             _ if busy => return,
-            _ if search => (tr("no_results"), tr("no_results_sub")),
+            _ if search => (tr("no_results"), tr(if self.inside() { "seek_none" } else { "no_results_sub" })),
             _ => (tr("empty"), ""),
         };
         self.empty.append(&css(gtk::Label::new(Some(a)), "title"));
@@ -826,6 +877,9 @@ impl Tab {
             texts.set_hexpand(true);
             texts.append(&name);
             texts.append(&sub);
+            let hit = css(name_label(""), "small hit");
+            hit.set_visible(false);
+            texts.append(&hit);
             c.append(&texts);
             // the full name appears only where it did not fit
             name.set_has_tooltip(true);
@@ -859,7 +913,23 @@ impl Tab {
             let sub = name.next_sibling().and_downcast::<gtk::Label>().unwrap();
             name.set_text(&format::name(&e.name, e.is_dir, config::get(|c| c.ext)));
             sub.set_visible(e.found_in.is_some());
-            sub.set_text(e.found_in.as_deref().unwrap_or(""));
+            let page = e.hit.as_ref().filter(|h| h.page > 0).map(|h| format!("   {}", trn("page_of", h.page))).unwrap_or_default();
+            sub.set_text(&format!("{}{page}", e.found_in.as_deref().unwrap_or("")));
+            let hit = sub.next_sibling().and_downcast::<gtk::Label>().unwrap();
+            // tiles have no room for it
+            hit.set_visible(e.hit.is_some() && !c.has_css_class("tile"));
+            if let Some(h) = &e.hit {
+                let l = gtk::pango::AttrList::new();
+                for (a, b) in &h.marks {
+                    let mut x = gtk::pango::AttrInt::new_weight(gtk::pango::Weight::Bold);
+                    x.set_start_index(*a);
+                    x.set_end_index(*b);
+                    l.insert(x);
+                }
+                hit.set_text(&h.text);
+                hit.set_tooltip_text(Some(&h.text));
+                hit.set_attributes(Some(&l));
+            }
             li.set_accessible_label(&e.name);
             if let Some(h) = tab.fill_icon(&ic, &e, icon_px(&view_of(&tab.dir()))) {
                 ts.borrow_mut().entry(li.clone()).or_default().push(h);

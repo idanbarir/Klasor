@@ -5,6 +5,7 @@ mod desktop;
 mod dialogs;
 mod facts;
 mod files;
+mod find;
 mod format;
 mod i18n;
 mod icons;

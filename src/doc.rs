@@ -191,15 +191,31 @@ struct Reader {
     s: Styles,
     out: Vec<Para>,
     count: HashMap<(String, u8), u32>,
-    notes: u32,
+    /// Foot- and endnotes in the order they are met: which file, which number.
+    notes: Vec<(&'static str, String)>,
     more: bool,
 }
 fn word(p: &Path) -> Option<(Vec<Para>, bool)> {
     let mut z = zip::ZipArchive::new(std::fs::File::open(p).ok()?).ok()?;
     let x = part(&mut z, "word/document.xml")?;
     let d = Document::parse(&x).ok()?;
-    let mut r = Reader { s: styles(&mut z), out: vec![], count: HashMap::new(), notes: 0, more: false };
+    let mut r = Reader { s: styles(&mut z), out: vec![], count: HashMap::new(), notes: vec![], more: false };
     r.blocks(kid(d.root_element(), "body")?);
+    // the notes stand together after the text
+    let met = std::mem::take(&mut r.notes);
+    for part_ in ["footnote", "endnote"] {
+        let Some(x) = met.iter().any(|n| n.0 == part_).then(|| part(&mut z, &format!("word/{part_}s.xml"))).flatten() else { continue };
+        let Ok(d) = Document::parse(&x) else { continue };
+        let by: HashMap<&str, Node> = d.root_element().children().filter_map(|n| Some((att(n, "id")?, n))).collect();
+        for (i, n) in met.iter().enumerate().filter(|n| n.1.0 == part_) {
+            let Some(n) = by.get(n.1.as_str()) else { continue };
+            let from = r.out.len();
+            r.blocks(*n);
+            if let Some(p) = r.out.get_mut(from) {
+                p.runs.insert(0, (format!("{} ", i + 1), Look { note: true, ..Look::default() }));
+            }
+        }
+    }
     Some((r.out, r.more))
 }
 impl Reader {
@@ -271,12 +287,12 @@ impl Reader {
                 "tab" if n.tag_name().name() == "r" => o.push("\t", base),
                 "br" | "cr" => o.push("\u{2028}", base),
                 "noBreakHyphen" => o.push("-", base),
-                "footnoteReference" | "endnoteReference" => {
-                    self.notes += 1;
-                    o.push(&self.notes.to_string(), Look { note: true, ..base });
+                k @ ("footnoteReference" | "endnoteReference") => {
+                    self.notes.push((if k == "footnoteReference" { "footnote" } else { "endnote" }, att(c, "id").unwrap_or("").into()));
+                    o.push(&self.notes.len().to_string(), Look { note: true, ..base });
                 }
                 // what was deleted under tracked changes, and settings
-                "del" | "moveFrom" | "pPr" | "rPr" | "instrText" | "Fallback" => {}
+                "del" | "moveFrom" | "pPr" | "rPr" | "instrText" | "Fallback" | "footnoteRef" | "endnoteRef" => {}
                 "txbxContent" => {}
                 _ => self.runs(c, base, o),
             }
@@ -315,11 +331,18 @@ fn open(p: &Path) -> Option<(Vec<Para>, bool)> {
         }
     }
     let body = d.descendants().find(|n| n.tag_name().name() == "text" && n.parent().is_some_and(|p| p.tag_name().name() == "body"))?;
-    let mut out = vec![];
-    let more = !odt(body, 0, &st, &mut out, &mut 0);
+    let (mut out, mut notes) = (vec![], Notes::default());
+    let more = !odt(body, 0, &st, &mut out, &mut notes);
+    out.append(&mut notes.text);
     Some((out, more))
 }
-fn odt(n: Node, depth: u8, st: &HashMap<&str, (Look, Align)>, out: &mut Vec<Para>, notes: &mut u32) -> bool {
+/// Notes are gathered, to stand after the text.
+#[derive(Default)]
+struct Notes {
+    n: u32,
+    text: Vec<Para>,
+}
+fn odt(n: Node, depth: u8, st: &HashMap<&str, (Look, Align)>, out: &mut Vec<Para>, notes: &mut Notes) -> bool {
     for c in n.children() {
         if out.len() >= MAX_PARAS {
             return false;
@@ -363,7 +386,7 @@ fn odt(n: Node, depth: u8, st: &HashMap<&str, (Look, Align)>, out: &mut Vec<Para
     }
     true
 }
-fn odt_runs(n: Node, base: Look, st: &HashMap<&str, (Look, Align)>, o: &mut Para, notes: &mut u32) {
+fn odt_runs(n: Node, base: Look, st: &HashMap<&str, (Look, Align)>, o: &mut Para, notes: &mut Notes) {
     for c in n.children() {
         if c.is_text() {
             // line breaks in the file itself mean nothing here
@@ -375,8 +398,20 @@ fn odt_runs(n: Node, base: Look, st: &HashMap<&str, (Look, Align)>, o: &mut Para
             "tab" => o.push("\t", base),
             "line-break" => o.push("\u{2028}", base),
             "note" => {
-                *notes += 1;
-                o.push(&notes.to_string(), Look { note: true, ..base });
+                notes.n += 1;
+                let l = Look { note: true, ..base };
+                o.push(&notes.n.to_string(), l);
+                let mut v = vec![Para { runs: vec![(format!("{} ", notes.n), l)], ..Para::default() }];
+                if let Some(b) = kid(c, "note-body") {
+                    let mut inner = vec![];
+                    odt(b, 0, st, &mut inner, notes);
+                    let mut it = inner.into_iter();
+                    if let Some(p) = it.next() {
+                        v[0].runs.extend(p.runs);
+                    }
+                    v.extend(it);
+                }
+                notes.text.append(&mut v);
             }
             "annotation" | "frame" => {}
             "span" => {
@@ -393,11 +428,11 @@ fn odt_runs(n: Node, base: Look, st: &HashMap<&str, (Look, Align)>, o: &mut Para
 pub const MAX_TEXT: u64 = 2 << 20;
 /// The beginning of a text file, and whether there is more. None if it is
 /// not text at all.
-pub fn plain(p: &Path) -> Option<(String, bool)> {
+pub fn plain(p: &Path, most: u64) -> Option<(String, bool)> {
     let f = std::fs::File::open(p).ok()?;
-    let more = f.metadata().ok()?.len() > MAX_TEXT;
+    let more = f.metadata().ok()?.len() > most;
     let mut b = vec![];
-    f.take(MAX_TEXT).read_to_end(&mut b).ok()?;
+    f.take(most).read_to_end(&mut b).ok()?;
     Some((decode(b, more)?, more))
 }
 fn decode(b: Vec<u8>, cut: bool) -> Option<String> {
@@ -451,6 +486,7 @@ mod tests {
         let f = zipped(&[
             ("word/styles.xml", &format!(r#"<w:styles {W}><w:style w:styleId="a1"><w:name w:val="heading 2"/><w:rPr><w:b/></w:rPr></w:style><w:style w:styleId="mine"><w:name w:val="Mine"/><w:basedOn w:val="a1"/><w:pPr><w:jc w:val="center"/></w:pPr></w:style></w:styles>"#)),
             ("word/numbering.xml", &format!(r#"<w:numbering {W}><w:abstractNum w:abstractNumId="7"><w:lvl w:ilvl="0"><w:numFmt w:val="hebrew1"/></w:lvl><w:lvl w:ilvl="1"><w:numFmt w:val="decimal"/></w:lvl></w:abstractNum><w:num w:numId="3"><w:abstractNumId w:val="7"/></w:num></w:numbering>"#)),
+            ("word/footnotes.xml", &format!(r#"<w:footnotes {W}><w:footnote w:id="2"><w:p><w:r><w:footnoteRef/><w:t>the note</w:t></w:r></w:p></w:footnote></w:footnotes>"#)),
             ("word/document.xml", &format!(r#"<w:document {W}><w:body>
 <w:p><w:pPr><w:pStyle w:val="mine"/><w:bidi/></w:pPr><w:r><w:t>כותרת</w:t></w:r></w:p>
 <w:p><w:r><w:t xml:space="preserve">a </w:t></w:r><w:r><w:rPr><w:bCs/><w:i w:val="0"/></w:rPr><w:t>b</w:t></w:r><w:del><w:r><w:delText>gone</w:delText></w:r></w:del><w:ins><w:r><w:t>new</w:t></w:r></w:ins><w:r><w:footnoteReference w:id="2"/></w:r></w:p>
@@ -462,7 +498,7 @@ mod tests {
         ]);
         let (v, more) = read(f.path(), "docx").unwrap();
         assert!(!more);
-        assert_eq!(v.iter().map(|p| p.text()).collect::<Vec<_>>(), ["כותרת", "a bnew1", "א. x", "1. y", "ב. z\t\u{2028}", "1  |  2"]);
+        assert_eq!(v.iter().map(|p| p.text()).collect::<Vec<_>>(), ["כותרת", "a bnew1", "א. x", "1. y", "ב. z\t\u{2028}", "1  |  2", "1 the note"]);
         assert_eq!((v[0].head, v[0].align, v[0].runs[0].1.bold), (2, Align::Center, true));
         assert_eq!(v[1].runs.iter().map(|r| (r.0.as_str(), r.1.bold, r.1.note)).collect::<Vec<_>>(), [("a ", false, false), ("b", true, false), ("new", false, false), ("1", false, true)]);
         assert_eq!((v[3].indent, v[4].align), (2, Align::End));
@@ -472,7 +508,7 @@ mod tests {
     fn open_documents() {
         let f = zipped(&[("content.xml", r#"<o xmlns:office="o" xmlns:text="t" xmlns:style="s" xmlns:fo="f"><style:style style:name="B"><style:text-properties fo:font-weight="bold"/></style:style><office:body><office:text><text:h text:outline-level="1">H</text:h><text:p>a<text:s text:c="2"/><text:span text:style-name="B">b</text:span><text:note><text:note-body><text:p>no</text:p></text:note-body></text:note></text:p><text:list><text:list-item><text:p>i</text:p></text:list-item></text:list></office:text></office:body></o>"#)]);
         let (v, _) = read(f.path(), "odt").unwrap();
-        assert_eq!(v.iter().map(|p| p.text()).collect::<Vec<_>>(), ["H", "a  b1", "• i"]);
+        assert_eq!(v.iter().map(|p| p.text()).collect::<Vec<_>>(), ["H", "a  b1", "• i", "1 no"]);
         assert_eq!((v[0].head, v[1].runs[1].1.bold, v[2].indent), (1, true, 1));
     }
     #[test]

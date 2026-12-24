@@ -22,7 +22,7 @@ Klasor is meant to need no getting used to: if you have ever used a file manager
 - Drag and drop between folders, tabs, the path bar, the sidebar and other programs
 - Clear file icons that say what a file is, or the icons of the apps that open them
 - An information panel with previews, page and word counts, dimensions and lengths
-- Search in a folder and everything inside it
+- Search in a folder and everything inside it, by name or **inside the files**: Word, OpenDocument, PDF, spreadsheets, slides, e-books and plain text. Vowel points, accents and letter case make no difference, and Quick look opens where the words are
 - Open in the default app or another one, open in a terminal
 - English and Hebrew interface, fully right to left, and mixed-direction file names shown correctly
 - Light and dark, five color schemes, date formats, single or double click, and a right-click menu you can trim
@@ -41,7 +41,7 @@ All of this lives in [`src/ops.rs`](src/ops.rs), with its tests.
 
 ## Next
 
-Searching inside documents; connecting to servers (SMB, WebDAV, SFTP).
+Connecting to servers (SMB, WebDAV, SFTP).
 
 ## Install
 
@@ -67,7 +67,8 @@ cargo run --release
 | Ctrl+Z, Ctrl+Y | Undo, redo |
 | Ctrl+Shift+N, F2 | New folder, rename (one file or many) |
 | Space | Quick look; arrows go to the next file |
-| F1 | All the shortcuts, under About |
+| F1 | All the shortcuts |
+| Ctrl+F, Ctrl+Shift+F | Search by name, search inside files |
 | F3 | Two sides, or back to one |
 | Tab | To the other side |
 | Shift+F5, Shift+F6 | Copy, move to the other side |

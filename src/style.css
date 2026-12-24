@@ -185,3 +185,6 @@ window.klasor.csd{border-radius:12px;}
 .klasor flowbox>flowboxchild{padding:1px 4px;}
 .leads:hover{color:@k_acc;text-decoration:underline;}
 .key{background:@k_bar;border:1px solid @k_line;border-radius:6px;padding:2px 7px;}
+.seek{background:@k_bar;border-bottom:1px solid @k_line;padding:6px 12px;}
+.klasor .seek button.seg{padding:3px 12px;}
+.hit{color:@k_dim;}

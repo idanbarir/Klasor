@@ -932,7 +932,7 @@ pub fn properties(w: &Rc<Win>, e: &Entry) {
     d.window.present();
 }
 
-const SECTIONS: &[&str] = &["s_look", "s_files", "s_mouse", "s_menu", "s_side", "s_apps", "s_about"];
+const SECTIONS: &[&str] = &["s_look", "s_files", "s_mouse", "s_menu", "s_side", "s_apps", "s_keys", "s_about"];
 /// Actions of the right-click menu that can be switched off.
 pub const MENU: &[&str] = &["look", "open_with", "open_tab", "open_side", "space", "terminal", "move_to", "copy_to", "extract", "compress", "pin", "copy_path", "delete_perm", "properties"];
 
@@ -997,6 +997,7 @@ impl Set {
             "s_mouse" => self.mouse(),
             "s_menu" => self.menu(),
             "s_apps" => self.apps(),
+            "s_keys" => self.keys(),
             "s_about" => self.about(),
             _ => self.side(),
         }
@@ -1160,6 +1161,8 @@ impl Set {
             }));
         }
         self.body.append(&r);
+    }
+    fn keys(self: &Rc<Self>) {
         for (head, keys) in crate::keys::SHORTCUTS {
             self.heading(tr(head));
             let g = gtk::Grid::new();

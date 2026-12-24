@@ -15,7 +15,7 @@ pub fn letter(key: gdk::Key, code: u32) -> Option<char> {
     row("qwertyuiop", 24).or(row("asdfghjkl", 38)).or(row("zxcvbnm,", 52)).or(key.to_unicode().filter(|c| c.is_ascii()))
 }
 
-/// All the shortcuts, as they are listed under About: a heading, and under it
+/// All the shortcuts, as they are listed in the settings: a heading, and under it
 /// keys and what they do. Two spaces stand between two ways to the same end.
 pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
     ("sh_files", &[
@@ -36,6 +36,7 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
         ("Alt+BACK  Alt+ON", "sh_hist"),
         ("Ctrl+L", "sh_path"),
         ("Ctrl+F", "sh_find"),
+        ("Ctrl+Shift+F", "sh_inside"),
         ("F5  Ctrl+R", "refresh"),
         ("Ctrl+H", "sh_hidden"),
     ]),

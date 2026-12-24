@@ -1280,6 +1280,15 @@ impl Win {
             }
         });
         let (w, me) = (Rc::downgrade(self), Rc::downgrade(&t));
+        for (b, inside) in [(&t.seek_names, false), (&t.seek_inside, true)] {
+            let (w, me) = (Rc::downgrade(self), Rc::downgrade(&t));
+            b.connect_clicked(move |_| {
+                if let (Some(w), Some(t)) = (w.upgrade(), me.upgrade()) {
+                    config::set(|c| c.search_inside = inside);
+                    t.load(&w, None);
+                }
+            });
+        }
         let x = css(button("", None, tr("close_side"), move || {
             if let (Some(w), Some(t)) = (w.upgrade(), me.upgrade()) {
                 // after the click is over: this takes the button away
@@ -1411,8 +1420,9 @@ impl Win {
         let t = self.tab();
         t.query.replace(q.into());
         let (w, q, t) = (self.clone(), q.to_string(), t);
-        // waits for a pause in the typing
-        glib::timeout_add_local_once(std::time::Duration::from_millis(180), move || {
+        // waits for a pause in the typing, longer when files are to be read
+        let pause = if t.inside() { 420 } else { 180 };
+        glib::timeout_add_local_once(std::time::Duration::from_millis(pause), move || {
             if *t.query.borrow() == q {
                 t.load(&w, None);
             }
@@ -1737,6 +1747,13 @@ impl Win {
                 ('t', true) => self.reopen(),
                 ('t', _) => self.blank_tab(),
                 ('w', _) => self.close_tab(self.on.get()),
+                ('f', true) => {
+                    config::set(|c| c.search_inside = true);
+                    self.ui().search.grab_focus();
+                    if !self.tab().query.borrow().is_empty() {
+                        self.tab().load(self, None);
+                    }
+                }
                 ('f', _) => { self.ui().search.grab_focus(); }
                 ('l', _) => self.edit_path(),
                 (',', _) => dialogs::settings(self, ""),
@@ -1770,7 +1787,7 @@ impl Win {
         }
         match key {
             K::F5 | K::F6 if shift && !typing => self.send(key == K::F5),
-            K::F1 if self.pick.is_none() => dialogs::settings(self, "s_about"),
+            K::F1 if self.pick.is_none() => dialogs::settings(self, "s_keys"),
             K::F3 if self.pick.is_none() => self.split(),
             K::Tab if in_files && !typing && self.other().is_some() => {
                 let t = self.other().unwrap();

@@ -106,6 +106,8 @@ pub struct Config {
     pub tab: usize,
     /// What stands beside each of them, where a tab is split.
     pub beside: Vec<Option<PathBuf>>,
+    /// The search looks inside files, not at their names.
+    pub search_inside: bool,
     /// The info panel while a tab is split.
     pub split_info: bool,
 }
@@ -150,6 +152,7 @@ impl Default for Config {
             tab: 0,
             beside: vec![],
             split_info: false,
+            search_inside: false,
         }
     }
 }

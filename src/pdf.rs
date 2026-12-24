@@ -9,6 +9,9 @@ use std::process::{Command, Stdio};
 const MAX_PAGES: usize = 1000;
 
 fn run(name: &str, args: &[String], p: &Path) -> Option<Vec<u8>> {
+    done(command(name, args, p))
+}
+fn command(name: &str, args: &[String], p: &Path) -> Command {
     let mut c = Command::new("timeout");
     c.arg("25").arg(name).args(args).arg(p).env("LC_ALL", "C.UTF-8").stdin(Stdio::null()).stderr(Stdio::null());
     // SAFETY: only async-signal-safe calls between fork and exec.
@@ -21,8 +24,18 @@ fn run(name: &str, args: &[String], p: &Path) -> Option<Vec<u8>> {
             Ok(())
         });
     }
+    c
+}
+fn done(mut c: Command) -> Option<Vec<u8>> {
     let o = c.output().ok()?;
     (o.status.success() && !o.stdout.is_empty()).then_some(o.stdout)
+}
+/// The words of all pages, with a form feed after each page.
+pub fn text(p: &Path) -> Option<String> {
+    let mut c = command("pdftotext", &["-enc", "UTF-8"].map(String::from), p);
+    // to its output, not to a file
+    c.arg("-");
+    done(c).map(|b| String::from_utf8_lossy(&b).into_owned())
 }
 /// The size of every page, in points, and whether there are more than these.
 pub fn pages(p: &Path) -> Option<(Vec<(f64, f64)>, bool)> {
