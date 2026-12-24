@@ -934,7 +934,7 @@ pub fn properties(w: &Rc<Win>, e: &Entry) {
 
 const SECTIONS: &[&str] = &["s_look", "s_files", "s_mouse", "s_menu", "s_side", "s_apps", "s_about"];
 /// Actions of the right-click menu that can be switched off.
-pub const MENU: &[&str] = &["look", "open_with", "open_tab", "open_side", "terminal", "move_to", "copy_to", "extract", "compress", "pin", "copy_path", "delete_perm", "properties"];
+pub const MENU: &[&str] = &["look", "open_with", "open_tab", "open_side", "space", "terminal", "move_to", "copy_to", "extract", "compress", "pin", "copy_path", "delete_perm", "properties"];
 
 struct Set {
     w: Rc<Win>,
@@ -944,7 +944,8 @@ struct Set {
     body: gtk::Box,
     at: Cell<usize>,
 }
-pub fn settings(w: &Rc<Win>) {
+/// Opens at a section, or at the first one.
+pub fn settings(w: &Rc<Win>, at: &str) {
     let window = css(gtk::Window::new(), "klasor");
     window.set_transient_for(Some(&w.window));
     window.set_modal(true);
@@ -967,9 +968,10 @@ pub fn settings(w: &Rc<Win>) {
     all.append(&s);
     window.set_child(Some(&all));
     esc(&window);
-    let s = Rc::new(Set { w: w.clone(), window, title, nav, body, at: Cell::new(0) });
+    let s = Rc::new(Set { w: w.clone(), window, title, nav, body, at: Cell::new(SECTIONS.iter().position(|s| *s == at).unwrap_or(0)) });
     s.draw();
     s.window.present();
+    gtk::prelude::GtkWindowExt::set_focus(&s.window, gtk::Widget::NONE);
 }
 impl Set {
     fn draw(self: &Rc<Self>) {
@@ -1158,6 +1160,33 @@ impl Set {
             }));
         }
         self.body.append(&r);
+        for (head, keys) in crate::keys::SHORTCUTS {
+            self.heading(tr(head));
+            let g = gtk::Grid::new();
+            g.set_row_spacing(6);
+            g.set_column_spacing(16);
+            for (i, (k, what)) in keys.iter().enumerate() {
+                // each way to do it stands by itself
+                let h = hbox(6);
+                h.set_size_request(210, -1);
+                h.set_valign(gtk::Align::Start);
+                for one in k.split("  ") {
+                    // back is where reading came from
+                    let one = match one {
+                        "Alt+BACK" => if i18n::rtl() { "Alt+→" } else { "Alt+←" },
+                        "Alt+ON" => if i18n::rtl() { "Alt+←" } else { "Alt+→" },
+                        k if k.starts_with("k:") => tr(&k[2..]),
+                        k => k,
+                    };
+                    h.append(&css(label(&format::isolate(one)), "key small"));
+                }
+                g.attach(&h, 0, i as i32, 1, 1);
+                let l = wrap_label(tr(what));
+                l.set_hexpand(true);
+                g.attach(&l, 1, i as i32, 1, 1);
+            }
+            self.body.append(&g);
+        }
     }
     /// Klasor in place of the system's file manager.
     fn apps(self: &Rc<Self>) {

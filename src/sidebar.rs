@@ -133,11 +133,12 @@ pub fn fill(w: &Rc<Win>) {
                 let (win, p) = (w.clone(), x.path.clone());
                 on_click(&r, 3, move |g, _, x, y| {
                     let (a, b, c, d, e) = (win.clone(), win.clone(), win.clone(), p.clone(), p.clone());
-                    let f = p.clone();
+                    let (f, g2, s) = (p.clone(), p.clone(), win.clone());
                     menu(&g.widget().unwrap(), x, y, vec![
                         item("folder", tr("open"), "", move || a.go(&d)),
                         item("plus", tr("open_tab"), "", move || b.new_tab(e.clone(), true)),
                         item("term", tr("terminal"), "", move || c.terminal(&f)),
+                        item("space", tr("space"), "", move || crate::space::open(&s, &g2)),
                     ]);
                 });
                 m.append(&r);
@@ -193,6 +194,10 @@ fn context(w: &Rc<Win>, k: usize, at: &gtk::Widget, x: f64, y: f64) {
         r.push(item("folder", tr("open"), "", move || a.go(&p)));
         r.push(item("plus", tr("open_tab"), "", move || b.new_tab(p2.clone(), true)));
         r.push(item("term", tr("terminal"), "", move || c.terminal(&p3)));
+        if s.id.as_deref() != Some("trash") {
+            let (w, p) = (w.clone(), system::side_path(s).unwrap());
+            r.push(item("space", tr("space"), "", move || crate::space::open(&w, &p)));
+        }
         r.push(Row::Sep);
     }
     let change = |f: fn(&mut Vec<Side>, usize)| {

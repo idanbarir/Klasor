@@ -15,6 +15,59 @@ pub fn letter(key: gdk::Key, code: u32) -> Option<char> {
     row("qwertyuiop", 24).or(row("asdfghjkl", 38)).or(row("zxcvbnm,", 52)).or(key.to_unicode().filter(|c| c.is_ascii()))
 }
 
+/// All the shortcuts, as they are listed under About: a heading, and under it
+/// keys and what they do. Two spaces stand between two ways to the same end.
+pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
+    ("sh_files", &[
+        ("Enter", "sh_open"),
+        ("Space", "sh_look"),
+        ("k:sh_letters", "sh_jump"),
+        ("Ctrl+C  Ctrl+X  Ctrl+V", "sh_clip"),
+        ("Ctrl+Z  Ctrl+Y", "sh_undo"),
+        ("Ctrl+Shift+N", "new_folder"),
+        ("F2", "sh_rename"),
+        ("Delete", "to_trash"),
+        ("Shift+Delete", "delete_perm"),
+        ("Ctrl+A  Esc", "sh_all"),
+        ("Alt+Enter", "properties"),
+    ]),
+    ("sh_go", &[
+        ("Backspace  Alt+↑", "up"),
+        ("Alt+BACK  Alt+ON", "sh_hist"),
+        ("Ctrl+L", "sh_path"),
+        ("Ctrl+F", "sh_find"),
+        ("F5  Ctrl+R", "refresh"),
+        ("Ctrl+H", "sh_hidden"),
+    ]),
+    ("sh_tabs", &[
+        ("Ctrl+T  Ctrl+W", "sh_tab"),
+        ("Ctrl+Shift+T", "sh_reopen"),
+        ("Ctrl+Tab  Ctrl+1–9", "sh_switch"),
+        ("F3", "sh_split"),
+        ("Tab", "sh_other"),
+        ("Shift+F5  Shift+F6", "sh_send"),
+    ]),
+    ("sh_view", &[
+        ("Ctrl++  Ctrl+−", "sh_zoom"),
+        ("k:sh_wheel", "sh_zoom"),
+        ("Ctrl+0", "sh_normal"),
+        ("Ctrl+,", "settings"),
+        ("F1", "sh_this"),
+    ]),
+    ("look", &[
+        ("↑  ↓  ←  →", "sh_step"),
+        ("PageUp  PageDown", "sh_scroll"),
+        ("Enter", "sh_real"),
+        ("Space  Esc", "sh_close"),
+    ]),
+    ("space", &[
+        ("Enter", "sh_in"),
+        ("Backspace", "up"),
+        ("Delete", "to_trash"),
+        ("F5", "sp_again"),
+    ]),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -176,3 +176,12 @@ window.klasor.csd{border-radius:12px;}
 .klasor .panehead button.x:hover{background:@k_sel;}
 .klasor paned>separator{background:@k_line;border:none;min-width:5px;background-image:none;box-shadow:none;}
 .klasor paned>separator:hover{background:@k_acc;}
+.klasor .sizes{background:@k_bg;color:@k_ink;padding:6px;}
+.klasor .sizes>row{border-radius:8px;padding:7px 9px;}
+.klasor .sizes>row:hover{background:@k_hov;}
+.klasor .sizes>row:selected{background:@k_sel;color:@k_ink;}
+.klasor .sizes progressbar{margin:0;}
+.vline{background:@k_line;min-width:1px;}
+.klasor flowbox>flowboxchild{padding:1px 4px;}
+.leads:hover{color:@k_acc;text-decoration:underline;}
+.key{background:@k_bar;border:1px solid @k_line;border-radius:6px;padding:2px 7px;}

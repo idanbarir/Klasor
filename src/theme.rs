@@ -90,6 +90,13 @@ fn vars(p: &str, dark: bool) -> Vec<(&'static str, String)> {
     }
 }
 
+/// One of the colours in use now, for what is not drawn with CSS.
+pub fn color(name: &str) -> [f64; 3] {
+    let v = vars(&config::get(|c| c.palette.clone()), dark());
+    let s = &v.iter().find(|x| x.0 == name).unwrap().1;
+    [1, 3, 5].map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap_or(0) as f64 / 255.)
+}
+
 pub fn css() -> String {
     let (p, text) = config::get(|c| (c.palette.clone(), c.text));
     let d = dark();

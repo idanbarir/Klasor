@@ -14,6 +14,8 @@ mod look;
 mod names;
 mod ops;
 mod pdf;
+mod scan;
+mod space;
 mod pack;
 mod pick;
 mod pool;

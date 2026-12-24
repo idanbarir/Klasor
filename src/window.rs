@@ -485,6 +485,18 @@ impl Win {
         if self.pick.is_none() {
             stat.append(&label(&trn("version", env!("CARGO_PKG_VERSION"))));
         }
+        if self.pick.is_none() {
+            // how much is left leads to what takes up the rest
+            free.add_css_class("leads");
+            free.set_tooltip_text(Some(tr("sp_here")));
+            free.set_cursor_from_name(Some("pointer"));
+            let w = Rc::downgrade(self);
+            on_click(&free, 1, move |_, _, _, _| if let Some(w) = w.upgrade() {
+                if !w.in_archive() {
+                    crate::space::open(&w, &w.dir());
+                }
+            });
+        }
         stat.append(&free);
         stat.append(&zoom);
 
@@ -882,7 +894,7 @@ impl Win {
         }
         ui.act.append(&i);
         if self.pick.is_none() {
-            ui.act.append(&b("set", tr("settings"), "Ctrl+,", false, dialogs::settings));
+            ui.act.append(&b("set", tr("settings"), "Ctrl+,", false, |w| dialogs::settings(w, "")));
         }
         self.update_actions();
     }
@@ -937,6 +949,7 @@ impl Win {
         for t in self.all().iter() {
             t.load(self, None);
         }
+        crate::space::changed();
         self.update_actions();
     }
     /// Tabs and sidebar entries go along with a folder that got a new name.
@@ -1513,6 +1526,9 @@ impl Win {
             if has("open_side") {
                 r.push(item_if(one, "split", tr("open_side"), "", on(|w, e| w.open_side(&e.path))));
             }
+            if has("space") {
+                r.push(item_if(one, "space", tr("space"), "", on(|w, e| crate::space::open(w, &e.path))));
+            }
             if has("terminal") {
                 r.push(item_if(one, "term", tr("terminal"), "", on(|w, e| w.terminal(&e.path))));
             }
@@ -1597,6 +1613,9 @@ impl Win {
             r.push(item_if(work::can_paste(&WidgetExt::display(&self.window)), "paste", tr("paste"), "Ctrl+V", on(work::paste)));
         }
         r.push(Row::Sep);
+        if has("space") {
+            r.push(item("space", tr("space"), "", on(|w| crate::space::open(w, &w.dir()))));
+        }
         if has("terminal") {
             r.push(item("term", tr("terminal"), "", on(|w| w.terminal(&w.dir()))));
         }
@@ -1720,7 +1739,7 @@ impl Win {
                 ('w', _) => self.close_tab(self.on.get()),
                 ('f', _) => { self.ui().search.grab_focus(); }
                 ('l', _) => self.edit_path(),
-                (',', _) => dialogs::settings(self),
+                (',', _) => dialogs::settings(self, ""),
                 ('h', _) => self.toggle_hidden(),
                 ('r', _) => self.tab().load(self, None),
                 ('c', _) if !typing && self.in_archive() => work::copy_out(self, self.paths()),
@@ -1751,6 +1770,7 @@ impl Win {
         }
         match key {
             K::F5 | K::F6 if shift && !typing => self.send(key == K::F5),
+            K::F1 if self.pick.is_none() => dialogs::settings(self, "s_about"),
             K::F3 if self.pick.is_none() => self.split(),
             K::Tab if in_files && !typing && self.other().is_some() => {
                 let t = self.other().unwrap();
