@@ -166,7 +166,7 @@
  "s_menuicons": "Icons in the menu",
  "s_menukeys": "Keyboard shortcuts in the menu",
  "s_menushow": "Actions to show",
- "s_sidehelp": "Drag folders anywhere in the sidebar; dragging a heading moves its whole list. Drop a folder between two entries to add it there. Right-click to rename, color or remove.",
+ "s_sidehelp": "Drag folders anywhere in the sidebar; dragging a heading moves its whole list. Drop a folder between two entries to add it there. Right-click to rename, color, choose an icon or remove.",
  "s_sidereset": "Reset the sidebar",
  "k_folder": "Folder",
  "k_text": "Plain text",
@@ -184,5 +184,13 @@
  "k_book": "E-book",
  "k_font": "Font",
  "k_app": "App",
- "k_file": "File"
+ "k_file": "File",
+ "icon_menu": "Icon…",
+ "icon": "Icon",
+ "icon_none": "None",
+ "icon_clouds": "Cloud services",
+ "icon_no_clouds": "None were found on this computer. Choose an app or a picture instead.",
+ "icon_other": "From elsewhere",
+ "icon_app": "An installed app…",
+ "icon_file": "A picture…"
 }

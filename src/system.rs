@@ -77,6 +77,58 @@ pub fn watch_mounts(f: impl Fn() + Clone + 'static) {
     });
 }
 
+/// Cloud services whose icon this computer already has, from its icon theme,
+/// its installed apps or the programs that start with the session. Klasor does
+/// not ship them: they are other companies' marks.
+pub fn clouds() -> Vec<(&'static str, String)> {
+    const KNOWN: &[(&str, &[&str])] = &[
+        ("kDrive", &["kdrive", "infomaniak"]),
+        ("Google Drive", &["google-drive", "googledrive", "google drive"]),
+        ("Dropbox", &["dropbox"]),
+        ("OneDrive", &["onedrive", "skydrive"]),
+        ("Nextcloud", &["nextcloud"]),
+        ("ownCloud", &["owncloud"]),
+        ("Proton Drive", &["proton-drive", "protondrive", "proton drive"]),
+        ("pCloud", &["pcloud"]),
+        ("MEGA", &["megasync", "mega"]),
+        ("iCloud", &["icloud"]),
+        ("Box", &["box-sync", "boxdrive"]),
+        ("Synology", &["synology-drive", "synologydrive", "synology"]),
+        ("Seafile", &["seafile"]),
+        ("Syncthing", &["syncthing"]),
+        ("Insync", &["insync"]),
+        ("Filen", &["filen"]),
+        ("Internxt", &["internxt"]),
+        ("Koofr", &["koofr"]),
+    ];
+    let mut have: Vec<(String, String)> = gio::AppInfo::all()
+        .into_iter()
+        .filter_map(|a| Some((format!("{} {}", a.id().unwrap_or_default(), a.name()).to_lowercase(), gio::prelude::IconExt::to_string(&a.icon()?)?.to_string())))
+        .collect();
+    // AppImages often register only here
+    for f in std::fs::read_dir(glib::user_config_dir().join("autostart")).into_iter().flatten().flatten() {
+        let Ok(s) = std::fs::read_to_string(f.path()) else { continue };
+        let get = |k: &str| s.lines().find_map(|l| l.strip_prefix(k)).unwrap_or("").trim().to_string();
+        let (n, i) = (get("Name="), get("Icon="));
+        if !i.is_empty() {
+            have.push((format!("{} {n}", f.file_name().to_string_lossy()).to_lowercase(), i));
+        }
+    }
+    let theme = gdk::Display::default().map(|d| gtk::IconTheme::for_display(&d));
+    let names: Vec<String> = theme.iter().flat_map(|t| t.icon_names()).map(|n| n.to_string()).collect();
+    let usable = |i: &str| i.starts_with('/') && Path::new(i).is_file() || theme.as_ref().is_some_and(|t| t.has_icon(i));
+    // whole words, so that "mega" does not find "omega"
+    let word = |s: &str, k: &str| s.match_indices(k).any(|(i, _)| !s[..i].ends_with(char::is_alphanumeric) && !s[i + k.len()..].starts_with(char::is_alphanumeric));
+    KNOWN
+        .iter()
+        .filter_map(|(label, keys)| {
+            let app = have.iter().find(|(n, i)| keys.iter().any(|k| word(n, k)) && usable(i)).map(|x| x.1.clone());
+            let themed = || keys.iter().find_map(|k| names.iter().find(|n| n.to_lowercase() == *k).or_else(|| names.iter().find(|n| word(&n.to_lowercase(), k) && !n.ends_with("-symbolic")))).cloned();
+            Some((*label, format!("gicon:{}", app.or_else(themed)?)))
+        })
+        .collect()
+}
+
 pub fn content_type(e: &Entry) -> glib::GString {
     if e.is_dir {
         return "inode/directory".into();

@@ -105,7 +105,7 @@ pub fn css() -> String {
     }
     for (n, _) in HUES {
         let c = hex(mark(n, d).unwrap());
-        s += &format!(".klasor button.sw-{n}{{background:{c};}}\n.hue-{n}{{color:{c};}}\n");
+        s += &format!(".klasor button.sw-{n}{{background:{c};}}\n.klasor .hue-{n},.klasor glyph.hue-{n}{{color:{c};}}\n");
     }
     s + include_str!("style.css")
 }

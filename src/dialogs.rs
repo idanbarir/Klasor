@@ -129,6 +129,171 @@ pub fn color(w: &Rc<Win>, k: usize) {
     d.window.present();
 }
 
+/// Picks the icon of a list or of one folder.
+pub fn icon(w: &Rc<Win>, k: usize) {
+    let s = config::get(|c| c.side[k].clone());
+    let d = Dialog::new(&w.window, tr("icon"), 480);
+    d.body.append(&css(name_label(&sidebar::label_of(&s)), "dim"));
+    let pick: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(s.icon.clone()));
+    let all: Rc<RefCell<Vec<(gtk::Button, Option<String>)>>> = Rc::default();
+    let mark = {
+        let (p, a) = (pick.clone(), all.clone());
+        move |v: Option<String>| {
+            for (b, x) in a.borrow().iter() {
+                if *x == v { b.add_css_class("on") } else { b.remove_css_class("on") }
+            }
+            p.replace(v);
+        }
+    };
+    let choice = |v: Option<String>, what: gtk::Widget, tip: &str| {
+        let b = css(gtk::Button::new(), "pickicon");
+        b.set_child(Some(&what));
+        b.set_tooltip_text(Some(tip));
+        describe(&b, tip);
+        let (m, v2) = (mark.clone(), v.clone());
+        b.connect_clicked(move |_| m(v2.clone()));
+        all.borrow_mut().push((b.clone(), v));
+        b
+    };
+    let flow = || {
+        let f = gtk::FlowBox::new();
+        f.set_selection_mode(gtk::SelectionMode::None);
+        f.set_max_children_per_line(10);
+        f.set_min_children_per_line(6);
+        f
+    };
+    let head = |t: &str| {
+        let l = css(label(tr(t)), "bold");
+        l.set_margin_top(8);
+        l
+    };
+    let own = flow();
+    own.append(&choice(None, css(gtk::Label::new(Some(tr("icon_none"))), "dim").upcast(), tr("icon_none")));
+    for n in crate::icons::CHOICE {
+        let v = format!("glyph:{n}");
+        if let Some(i) = crate::icons::chosen(&v, 24) {
+            own.append(&choice(Some(v), i, n));
+        }
+    }
+    d.body.append(&own);
+    let clouds = system::clouds();
+    d.body.append(&head("icon_clouds"));
+    if clouds.is_empty() {
+        d.body.append(&css(wrap_label(tr("icon_no_clouds")), "dim"));
+    } else {
+        let f = flow();
+        for (name, v) in clouds {
+            if let Some(i) = crate::icons::chosen(&v, 28) {
+                f.append(&choice(Some(v), i, name));
+            }
+        }
+        d.body.append(&f);
+    }
+    d.body.append(&head("icon_other"));
+    // what was picked from elsewhere is shown beside the two buttons
+    let shown = vbox(0);
+    shown.set_size_request(32, 32);
+    let show = {
+        let (shown, mark) = (shown.clone(), mark.clone());
+        move |v: String| {
+            clear(&shown);
+            if let Some(i) = crate::icons::chosen(&v, 32) {
+                shown.append(&i);
+                mark(Some(v));
+            }
+        }
+    };
+    if let Some(v) = s.icon.clone().filter(|v| !all.borrow().iter().any(|x| x.1.as_ref() == Some(v))) {
+        show(v);
+    }
+    let now = pick.borrow().clone();
+    mark(now);
+    let other = css(hbox(8), "bt");
+    let (parent, sh) = (d.window.clone(), show.clone());
+    other.append(&button("", Some(tr("icon_app")), "", move || app_icon(&parent, sh.clone())));
+    let parent = d.window.clone();
+    other.append(&button("", Some(tr("icon_file")), "", move || {
+        let f = gtk::FileDialog::new();
+        f.set_title(tr("icon_file"));
+        let only = gtk::FileFilter::new();
+        for m in ["image/png", "image/svg+xml", "image/jpeg", "image/webp", "image/x-icon"] {
+            only.add_mime_type(m);
+        }
+        f.set_default_filter(Some(&only));
+        let sh = show.clone();
+        f.open(Some(&parent), gio::Cancellable::NONE, move |r| {
+            if let Some(p) = r.ok().and_then(|f| f.path()).and_then(|p| config::keep_icon(&p)) {
+                sh(format!("gicon:{}", p.to_string_lossy()));
+            }
+        });
+    }));
+    other.append(&shown);
+    d.body.append(&other);
+    let w = w.clone();
+    d.go(tr("ok"), move || {
+        let mut chosen = pick.borrow().clone();
+        // an app's picture may move or vanish with the app, so a copy is kept
+        if let Some(p) = chosen.as_deref().and_then(|v| v.strip_prefix("gicon:/")) {
+            let p = std::path::PathBuf::from(format!("/{p}"));
+            if !p.starts_with(glib::user_config_dir().join("klasor")) {
+                chosen = config::keep_icon(&p).map(|p| format!("gicon:{}", p.to_string_lossy())).or(chosen);
+            }
+        }
+        config::set(|c| {
+            if let Some(s) = c.side.get_mut(k) {
+                s.icon = chosen.clone();
+            }
+        });
+        sidebar::fill(&w);
+    });
+    d.cancel();
+    d.window.present();
+}
+fn app_icon(parent: &gtk::Window, then: impl Fn(String) + 'static) {
+    let d = Dialog::new(parent, tr("icon_app"), 420);
+    let mut apps: Vec<_> = gio::AppInfo::all().into_iter().filter(|a| a.should_show()).filter_map(|a| Some((a.display_name().to_string(), a.icon()?))).collect();
+    apps.sort_by_key(|a| a.0.to_lowercase());
+    let find = gtk::Entry::new();
+    find.set_activates_default(true);
+    d.body.append(&field(&find));
+    let list = gtk::ListBox::new();
+    for (n, i) in &apps {
+        let h = hbox(10);
+        for f in [gtk::Box::set_margin_top, gtk::Box::set_margin_bottom, gtk::Box::set_margin_start, gtk::Box::set_margin_end] {
+            f(&h, 6);
+        }
+        let ic = gtk::Image::from_gicon(i);
+        ic.set_pixel_size(24);
+        h.append(&ic);
+        h.append(&name_label(n));
+        list.append(&h);
+    }
+    let names: Vec<String> = apps.iter().map(|a| a.0.to_lowercase()).collect();
+    let q = find.clone();
+    list.set_filter_func(move |r| names.get(r.index() as usize).is_some_and(|n| n.contains(&q.text().trim().to_lowercase())));
+    let l = list.clone();
+    find.connect_changed(move |_| {
+        l.invalidate_filter();
+        // the first match is what Enter takes
+        let first = (0..).map_while(|i| l.row_at_index(i)).find(|r| r.is_child_visible());
+        l.select_row(first.as_ref());
+    });
+    list.select_row(list.row_at_index(0).as_ref());
+    let s = css(gtk::ScrolledWindow::new(), "framed");
+    s.set_min_content_height(300);
+    s.set_hscrollbar_policy(gtk::PolicyType::Never);
+    s.set_child(Some(&list));
+    d.body.append(&s);
+    d.go(tr("ok"), move || {
+        if let Some(t) = list.selected_row().and_then(|r| gio::prelude::IconExt::to_string(&apps.get(r.index() as usize)?.1)) {
+            then(format!("gicon:{t}"));
+        }
+    });
+    d.cancel();
+    d.window.present();
+    find.grab_focus();
+}
+
 pub fn open_with(w: &Rc<Win>, e: &Entry) {
     let d = Dialog::new(&w.window, tr("open_with_title"), 460);
     d.body.append(&css(name_label(&format::name(&e.name, false, true)), "dim"));

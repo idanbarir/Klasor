@@ -37,7 +37,7 @@ window.klasor.csd{border-radius:12px;}
 .klasor .sidehead button{padding:3px;min-height:0;color:@k_acc;}
 .klasor .sidehead button:hover{background:@k_sel;}
 .siderow{padding:7px 10px;border-radius:8px;}
-.siderow glyph{color:@k_acc;}
+.siderow glyph,.sidehead glyph,.pickicon glyph{color:@k_acc;}
 .siderow:hover{background:@k_hov;}
 .siderow.on{background:@k_sel;font-weight:600;}
 .siderow.over{background:@k_sel;}
@@ -123,3 +123,6 @@ window.klasor.csd{border-radius:12px;}
 .framed list,.framed listview{background:none;}
 .klasor row{border-radius:8px;color:@k_ink;}
 .klasor row:hover{background:@k_hov;}.klasor row:selected{background:@k_sel;color:@k_ink;}
+.klasor button.pickicon{padding:7px;border:1px solid transparent;}
+.klasor button.pickicon:hover{background:@k_hov;}
+.klasor button.pickicon.on{background:@k_sel;border-color:@k_acc;}

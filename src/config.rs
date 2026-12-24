@@ -36,6 +36,9 @@ pub struct Side {
     pub label: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
+    /// "glyph:NAME" for one of Klasor's own, "gicon:TEXT" for a system icon or picture.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
     /// For headings: keep the colour off the heading / off the icons.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub plain_heading: bool,
@@ -169,6 +172,17 @@ pub fn set<R>(f: impl FnOnce(&mut Config) -> R) -> R {
     let r = CFG.with_borrow_mut(f);
     save();
     r
+}
+/// Keeps a copy of a picture chosen as an icon, so that it does not vanish
+/// with the original.
+pub fn keep_icon(p: &std::path::Path) -> Option<PathBuf> {
+    let b = std::fs::read(p).ok().filter(|b| b.len() < 8 << 20)?;
+    let sum = glib::compute_checksum_for_data(glib::ChecksumType::Md5, &b)?;
+    let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("png").to_lowercase();
+    let dir = glib::user_config_dir().join("klasor").join("icons");
+    let to = dir.join(format!("{sum}.{ext}"));
+    std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&to, b)).ok()?;
+    Some(to)
 }
 fn save() {
     let s = get(|c| serde_json::to_string_pretty(c).unwrap());

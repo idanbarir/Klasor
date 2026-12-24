@@ -4,7 +4,7 @@
 use crate::config::{self, list_end, move_entry, move_list, Side};
 use crate::dialogs;
 use crate::i18n::tr;
-use crate::icons::Glyph;
+use crate::icons::{self, Glyph};
 use crate::system;
 use crate::ui::*;
 use crate::window::Win;
@@ -32,9 +32,9 @@ fn hue(side: &[Side], k: usize) -> Option<String> {
     })
 }
 
-fn row(w: &Rc<Win>, icon: &str, text: &str, path: PathBuf, hue: Option<String>, here: &Path) -> gtk::Box {
+fn row(w: &Rc<Win>, icon: &str, own: Option<&str>, text: &str, path: PathBuf, hue: Option<String>, here: &Path) -> gtk::Box {
     let b = css(hbox(10), "siderow");
-    let g = Glyph::new(icon);
+    let g = own.and_then(|i| icons::chosen(i, 20)).unwrap_or_else(|| Glyph::new(icon).upcast());
     if let Some(h) = hue {
         g.add_css_class(&format!("hue-{h}"));
     }
@@ -90,7 +90,13 @@ pub fn fill(w: &Rc<Win>) {
     for (k, s) in side.iter().enumerate() {
         let text = label_of(s);
         let c = if s.heading.is_some() {
-            let h = css(hbox(4), "sidehead small");
+            let h = css(hbox(6), "sidehead small");
+            if let Some(i) = s.icon.as_deref().and_then(|i| icons::chosen(i, 18)) {
+                if let Some(c) = hue(&side, k) {
+                    i.add_css_class(&format!("hue-{c}"));
+                }
+                h.append(&i);
+            }
             let l = name_label(&text);
             l.set_hexpand(true);
             if let Some(c) = hue(&side, k) {
@@ -112,7 +118,7 @@ pub fn fill(w: &Rc<Win>) {
             // an invisible place holder that shows whatever is connected
             let m = vbox(0);
             for x in &mounts {
-                let r = row(w, x.icon, &x.name, x.path.clone(), hue(&side, k), &here);
+                let r = row(w, x.icon, None, &x.name, x.path.clone(), hue(&side, k), &here);
                 let (win, p) = (w.clone(), x.path.clone());
                 on_click(&r, 3, move |g, _, x, y| {
                     let (a, b, c, d, e) = (win.clone(), win.clone(), win.clone(), p.clone(), p.clone());
@@ -132,7 +138,7 @@ pub fn fill(w: &Rc<Win>) {
                 b.append(&vbox(0));
                 continue;
             };
-            let r = row(w, system::icon_of(&p), &text, p.clone(), hue(&side, k), &here);
+            let r = row(w, system::icon_of(&p), s.icon.as_deref(), &text, p.clone(), hue(&side, k), &here);
             if s.id.as_deref() == Some("disk") {
                 let v = vbox(0);
                 v.append(&r);
@@ -185,9 +191,10 @@ fn context(w: &Rc<Win>, k: usize, at: &gtk::Widget, x: f64, y: f64) {
             fill(&w)
         }
     };
-    let (a, b, c) = (w.clone(), w.clone(), w.clone());
+    let (a, b, c, i) = (w.clone(), w.clone(), w.clone(), w.clone());
     r.push(item("ren", tr(if head { "rename_list" } else { "rename_side" }), "", move || dialogs::rename_side(&a, k)));
     r.push(item("drop", tr("color_menu"), "", move || dialogs::color(&b, k)));
+    r.push(item("star", tr("icon_menu"), "", move || dialogs::icon(&i, k)));
     r.push(item_if(k > 0, "up", tr("move_up"), "", change(|s, k| {
         if s[k].heading.is_some() {
             let to = (0..k).rev().find(|i| s[*i].heading.is_some()).unwrap_or(0);

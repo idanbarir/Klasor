@@ -45,6 +45,19 @@ fn line(name: &str) -> &'static str {
         "set" => "M4 7h9M17 7h3M4 17h3M11 17h9M15 5a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM9 15a2 2 0 1 0 0 4 2 2 0 0 0 0-4z",
         "head" => "M5 6h14M5 12h8M5 18h8",
         "drop" => "M12 4c3.200 4 5 6.600 5 9.200a5 5 0 0 1-10 0C7 10.600 8.800 8 12 4z",
+        "cloud" => "M7 18a4 4 0 0 1-.5-8A6 6 0 0 1 18 9.500a4.300 4.300 0 0 1-.5 8.500z",
+        "star" => "M12 4l2.400 5.200 5.600.6-4.200 3.800 1.200 5.600-5-2.900-5 2.900 1.200-5.600L4 9.800l5.600-.6z",
+        "heart" => "M12 19.500C6 15.500 4 12.500 4 9.500A4 4 0 0 1 12 8a4 4 0 0 1 8 1.500c0 3-2 6-8 10z",
+        "book" => "M12 6c-2-1.500-5-2-8-1.500v13c3-.5 6 0 8 1.500 2-1.500 5-2 8-1.500v-13C17 4 14 4.500 12 6zM12 6v13",
+        "brief" => "M4 8h16v11H4zM9 8V5h6v3M4 13h16",
+        "camera" => "M4 8h4l1.500-3h5L16 8h4v11H4zM12 10a3.300 3.300 0 1 0 0 6.600 3.300 3.300 0 0 0 0-6.600z",
+        "globe" => "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18",
+        "bookmark" => "M7 4h10v16l-5-4-5 4z",
+        "box" => "M4 8l8-4 8 4v9l-8 4-8-4zM4 8l8 4 8-4M12 12v9",
+        "people" => "M9 5a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM3 19c0-3.500 2.500-5.500 6-5.500s6 2 6 5.500M16 6a2.800 2.800 0 0 1 0 5M17.500 14c2 .6 3.500 2.300 3.500 5",
+        "chat" => "M4 5h16v11h-9l-4 4v-4H4z",
+        "flag" => "M6 21V4M6 5h12l-2.500 4L18 13H6",
+        "clock" => "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3.500 2",
         "refresh" => "M19 12a7 7 0 1 1-2-5l2 2M19 4v5h-5",
         _ => "",
     }
@@ -263,6 +276,23 @@ mod imp {
 
 glib::wrapper! {
     pub struct Glyph(ObjectSubclass<imp::Glyph>) @extends gtk::Widget, @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
+}
+/// Klasor's own icons that can be given to a list or a folder.
+pub const CHOICE: &[&str] = &["folder", "cloud", "star", "heart", "bookmark", "flag", "book", "documents", "ren", "brief", "box", "people", "chat", "home", "globe", "camera", "pictures", "music", "videos", "clock", "disk", "net"];
+/// A chosen icon; `None` when it is no longer there.
+pub fn chosen(spec: &str, size: i32) -> Option<gtk::Widget> {
+    if let Some(n) = spec.strip_prefix("glyph:") {
+        return CHOICE.contains(&n).then(|| Glyph::sized(n, size).upcast());
+    }
+    let i = gio::Icon::for_string(spec.strip_prefix("gicon:")?).ok()?;
+    if let Some(f) = i.downcast_ref::<gio::FileIcon>() {
+        if !f.file().path().is_some_and(|p| p.is_file()) {
+            return None;
+        }
+    }
+    let w = gtk::Image::from_gicon(&i);
+    w.set_pixel_size(size);
+    Some(w.upcast())
 }
 impl Glyph {
     pub fn new(name: &str) -> Self {

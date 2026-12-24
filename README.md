@@ -12,7 +12,7 @@ Klasor is meant to need no getting used to: if you have ever used a file manager
 
 - Tabs, with history, reopening and duplicating
 - Three views (icons, list, details), each folder remembering its own view, sorting and size
-- **Your own sidebar**: lists of folders with your names and colors, placed anywhere, above or below the system folders
+- **Your own sidebar**: lists of folders with your names, colors and icons, placed anywhere, above or below the system folders
 - Clear file icons that say what a file is, or the icons of the apps that open them
 - An information panel with previews, page and word counts, dimensions and lengths
 - Search in a folder and everything inside it
