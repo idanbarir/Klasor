@@ -1215,8 +1215,12 @@ impl Win {
         if self.in_archive() {
             return work::open_packed(self, e);
         }
-        if config::get(|c| c.peek) && pack::is_archive(&e.name) {
-            return self.go(&e.path);
+        if pack::is_archive(&e.name) {
+            match config::get(|c| c.archives.clone()).as_str() {
+                "look" => return self.go(&e.path),
+                "app" => {}
+                _ => return work::extract_open(self, e.path.clone()),
+            }
         }
         self.launch(e);
     }
@@ -1323,6 +1327,7 @@ impl Win {
             r.push(Row::Sep);
         }
         if packed {
+            r.push(item_if(one, "search", tr("ar_look"), "", on(|w, e| w.go(&e.path))));
             r.push(item("box", tr("extract_here"), "", on(|w, _| work::extract_here(w, w.paths()))));
             r.push(item("mv", tr("extract"), "", on(|w, _| work::extract_to(w, w.paths()))));
         }

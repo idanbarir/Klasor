@@ -875,6 +875,7 @@ impl Set {
                 x.view = v.into();
             }
         });
+        self.drop(tr("s_archives"), &c.archives, [("extract", "s_ar_extract"), ("look", "s_ar_look"), ("app", "s_ar_app")].map(|(k, t)| (k.into(), tr(t).into())).into(), |c, v| c.archives = v.into());
         self.sw(tr("s_tabs"), c.keep_tabs, |c, v| {
             c.keep_tabs = v;
             if !v {
@@ -883,7 +884,6 @@ impl Set {
         });
         self.sw(tr("s_perfolder"), c.per_folder, |c, v| c.per_folder = v);
         self.sw(tr("s_dirfirst"), c.dirs_first, |c, v| c.dirs_first = v);
-        self.sw(tr("s_peek"), c.peek, |c, v| c.peek = v);
         self.sw(tr("s_ext"), c.ext, |c, v| c.ext = v);
         self.sw(tr("s_hidden"), c.hidden, |c, v| c.hidden = v);
         self.sw(tr("s_info"), c.info, |c, v| c.info = v);

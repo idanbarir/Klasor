@@ -293,6 +293,20 @@ pub fn extract_here(w: &Rc<Win>, a: Vec<PathBuf>) {
         w.select_in(&dir, new);
     }));
 }
+/// Extracts beside the archive and goes into the new folder.
+pub fn extract_open(w: &Rc<Win>, a: PathBuf) {
+    let from = w.dir();
+    take_out(w, vec![(a, vec![])], To::Beside, None, Rc::new(move |w, new| {
+        w.toast_undo(tr("done_unpack"));
+        let dir = new[0].parent().unwrap().to_path_buf();
+        // whoever has moved on during a long one is left where they are
+        if new.len() == 1 && new[0].is_dir() && w.dir() == from {
+            w.go(&new[0]);
+        } else {
+            w.select_in(&dir, new);
+        }
+    }));
+}
 fn extract_into(w: &Rc<Win>, v: Vec<Part>) {
     let mut r = pick::Request::new(pick::Kind::Open { many: false, dirs: true }, tr("extract_title"));
     r.accept = Some(tr("extract_btn").into());
