@@ -17,6 +17,12 @@ fn line(name: &str) -> &'static str {
         "down" => "M12 5v14M6 13l6 6 6-6",
         "plus" => "M12 5v14M5 12h14",
         "x" => "M6 6l12 12M18 6L6 18",
+        "split" => "M3 5h18v14H3zM12 5v14",
+        // to the other side: the arrow points where it lies
+        "copy_r" => "M8 4h7v4M4 8h8v12H4zM15 14h6M18 11l3 3-3 3",
+        "copy_l" => "M16 4H9v4M20 8h-8v12h8zM9 14H3M6 11l-3 3 3 3",
+        "move_r" => "M12 8V4H4v16h8v-4M9 12h12M18 9l3 3-3 3",
+        "move_l" => "M12 8V4h8v16h-8v-4M15 12H3M6 9l-3 3 3 3",
         "eye" => "M2 12c3-5 6.5-7 10-7s7 2 10 7c-3 5-6.5 7-10 7s-7-2-10-7zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z",
         "search" => "M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-4-4",
         "home" => "M4 11l8-7 8 7v9h-5v-6H9v6H4z",

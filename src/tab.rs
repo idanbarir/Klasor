@@ -26,6 +26,15 @@ pub enum State {
 }
 pub struct Tab {
     pub root: gtk::Overlay,
+    /// The list with a line above it that names the folder, for split tabs.
+    pub pane: gtk::Box,
+    pub head: gtk::Box,
+    name: gtk::Label,
+    path: gtk::Label,
+    /// Half the room: fewer columns.
+    pub half: Cell<bool>,
+    /// Not the one that keys and buttons work on.
+    pub aside: Cell<bool>,
     scroll: gtk::ScrolledWindow,
     empty: gtk::Box,
     pub hist: RefCell<Vec<PathBuf>>,
@@ -117,13 +126,19 @@ impl Tab {
         let (a, end) = (scroll.hadjustment(), Rc::new(Cell::new((0., 0.))));
         let room = |a: &gtk::Adjustment| a.upper() - a.page_size();
         let e = end.clone();
+        let view = scroll.downgrade();
         a.connect_changed(move |a| {
-            let (a, e) = (a.clone(), e.clone());
+            let (a, e, view) = (a.clone(), e.clone(), view.clone());
             glib::idle_add_local_once(move || {
                 if crate::i18n::rtl() {
                     let left = e.get().0;
                     e.set((left, room(&a)));
                     a.set_value(room(&a) - left);
+                    // when it all fits again, GTK leaves the columns where
+                    // they were scrolled to until they are laid out anew
+                    if let Some(c) = view.upgrade().and_then(|s| s.child()) {
+                        c.queue_allocate();
+                    }
                 }
             });
         });
@@ -141,8 +156,25 @@ impl Tab {
         empty.set_valign(gtk::Align::Start);
         empty.set_margin_top(110);
         root.add_overlay(&empty);
+        let head = css(hbox(8), "panehead");
+        let (name, path) = (css(name_label(""), "bold"), css(name_label(""), "dim small"));
+        path.set_ellipsize(gtk::pango::EllipsizeMode::Start);
+        path.set_hexpand(true);
+        head.append(&name);
+        head.append(&path);
+        head.set_visible(false);
+        let pane = vbox(0);
+        pane.set_size_request(150, -1);
+        pane.append(&head);
+        pane.append(&root);
         Rc::new(Tab {
             root,
+            pane,
+            head,
+            name,
+            path,
+            half: Cell::new(false),
+            aside: Cell::new(false),
             scroll,
             empty,
             hist: RefCell::new(vec![p]),
@@ -169,6 +201,16 @@ impl Tab {
     }
     pub fn dir(&self) -> PathBuf {
         self.hist.borrow()[self.at.get()].clone()
+    }
+    /// The line above the list, in a split tab.
+    pub fn name_side(&self, split: bool, on: bool) {
+        self.head.set_visible(split);
+        self.aside.set(split && !on);
+        let d = self.dir();
+        self.name.set_text(&crate::system::title(&d));
+        self.path.set_text(&d.parent().map_or(String::new(), |p| format::ltr(&p.to_string_lossy())));
+        self.head.set_tooltip_text(Some(&d.to_string_lossy()));
+        if on { self.pane.add_css_class("on") } else { self.pane.remove_css_class("on") }
     }
     pub fn len(&self) -> u32 {
         self.store.n_items()
@@ -465,7 +507,8 @@ impl Tab {
         }
     }
     pub fn go_to(&self, i: u32) {
-        let f = gtk::ListScrollFlags::SELECT | gtk::ListScrollFlags::FOCUS;
+        // the side that is not in use does not take the keyboard
+        let f = if self.aside.get() { gtk::ListScrollFlags::SELECT } else { gtk::ListScrollFlags::SELECT | gtk::ListScrollFlags::FOCUS };
         let c = self.scroll.child();
         if let Some(v) = c.and_downcast_ref::<gtk::ColumnView>() {
             v.scroll_to(i, None, f, None);
@@ -604,9 +647,12 @@ impl Tab {
             // Ctrl with the wheel makes the files larger or smaller
             let z = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
             z.set_propagation_phase(gtk::PropagationPhase::Capture);
-            let win = Rc::downgrade(w);
+            let (win, t) = (Rc::downgrade(w), Rc::downgrade(self));
             z.connect_scroll(move |z, _, dy| {
                 let (true, Some(w)) = (z.current_event_state().contains(gdk::ModifierType::CONTROL_MASK), win.upgrade()) else { return glib::Propagation::Proceed };
+                if let Some(t) = t.upgrade() {
+                    w.activate(&t);
+                }
                 // a wheel moves in whole steps, a touchpad in many small ones
                 w.zoom_by(if z.unit() == gdk::ScrollUnit::Surface { -dy / 25. } else { -dy });
                 glib::Propagation::Stop
@@ -850,7 +896,7 @@ impl Tab {
         };
         let mut cols = vec![add("name", self.factory(w, v, tasks), 0)];
         for (id, width) in [("modified", 128), ("type", 132), ("size", 98), ("details", 180)] {
-            if !config::get(|c| c.column(id)) {
+            if !config::get(|c| c.column(id)) || self.half.get() && matches!(id, "type" | "details") {
                 continue;
             }
             let f = gtk::SignalListItemFactory::new();

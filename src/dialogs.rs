@@ -934,7 +934,7 @@ pub fn properties(w: &Rc<Win>, e: &Entry) {
 
 const SECTIONS: &[&str] = &["s_look", "s_files", "s_mouse", "s_menu", "s_side", "s_apps", "s_about"];
 /// Actions of the right-click menu that can be switched off.
-pub const MENU: &[&str] = &["look", "open_with", "open_tab", "terminal", "move_to", "copy_to", "extract", "compress", "pin", "copy_path", "delete_perm", "properties"];
+pub const MENU: &[&str] = &["look", "open_with", "open_tab", "open_side", "terminal", "move_to", "copy_to", "extract", "compress", "pin", "copy_path", "delete_perm", "properties"];
 
 struct Set {
     w: Rc<Win>,
@@ -1119,6 +1119,7 @@ impl Set {
             c.keep_tabs = v;
             if !v {
                 c.tabs.clear();
+                c.beside.clear();
             }
         });
         self.sw(tr("s_perfolder"), c.per_folder, |c, v| c.per_folder = v);

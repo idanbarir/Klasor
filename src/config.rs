@@ -104,6 +104,10 @@ pub struct Config {
     /// The open tabs, and which of them is in front.
     pub tabs: Vec<PathBuf>,
     pub tab: usize,
+    /// What stands beside each of them, where a tab is split.
+    pub beside: Vec<Option<PathBuf>>,
+    /// The info panel while a tab is split.
+    pub split_info: bool,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -144,6 +148,8 @@ impl Default for Config {
             files_before: None,
             tabs: vec![],
             tab: 0,
+            beside: vec![],
+            split_info: false,
         }
     }
 }

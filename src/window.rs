@@ -49,12 +49,36 @@ enum Need {
     Undo,
     Full,
 }
+/// A tab: one list of files, or two side by side.
+struct Pair {
+    sides: RefCell<Vec<Rc<Tab>>>,
+    on: Cell<usize>,
+    root: gtk::Paned,
+    /// The folder of the side that was closed last.
+    was: RefCell<Option<PathBuf>>,
+}
+impl Pair {
+    fn now(&self) -> Rc<Tab> {
+        self.sides.borrow()[self.on.get()].clone()
+    }
+    fn other(&self) -> Option<Rc<Tab>> {
+        self.sides.borrow().get(1 - self.on.get()).cloned()
+    }
+    fn place(&self) {
+        self.root.set_start_child(gtk::Widget::NONE);
+        self.root.set_end_child(gtk::Widget::NONE);
+        let s = self.sides.borrow();
+        self.root.set_start_child(Some(&s[0].pane));
+        self.root.set_end_child(s.get(1).map(|t| &t.pane));
+        s.iter().for_each(|t| t.half.set(s.len() > 1));
+    }
+}
 pub struct Win {
     pub window: gtk::ApplicationWindow,
     /// Set in a window that is there to choose files for something.
     pub pick: Option<Pick>,
     ui: RefCell<Option<Rc<Ui>>>,
-    tabs: RefCell<Vec<Rc<Tab>>>,
+    tabs: RefCell<Vec<Rc<Pair>>>,
     on: Cell<usize>,
     closed: RefCell<Vec<PathBuf>>,
     toasts: Cell<u32>,
@@ -75,8 +99,8 @@ pub async fn space(p: PathBuf) -> Option<(u64, u64)> {
     (s > 0).then_some((f, s))
 }
 /// The tabs of last time that still exist, and which of them was in front.
-fn last_tabs() -> (Vec<PathBuf>, usize) {
-    let (on, all, front) = config::get(|c| (c.keep_tabs, c.tabs.clone(), c.tab));
+fn last_tabs() -> (Vec<(PathBuf, Option<PathBuf>)>, usize) {
+    let (on, all, front, beside) = config::get(|c| (c.keep_tabs, c.tabs.clone(), c.tab, c.beside.clone()));
     if !on {
         return (vec![], 0);
     }
@@ -93,9 +117,10 @@ fn last_tabs() -> (Vec<PathBuf>, usize) {
     while let Ok((i, ok)) = rx.recv_timeout(end.saturating_duration_since(std::time::Instant::now())) {
         there[i] = ok;
     }
-    still_there(all, front, &there)
+    let beside = beside.into_iter().chain(std::iter::repeat(None));
+    still_there(all.into_iter().zip(beside).collect(), front, &there)
 }
-fn still_there(all: Vec<PathBuf>, front: usize, there: &[bool]) -> (Vec<PathBuf>, usize) {
+fn still_there<T>(all: Vec<T>, front: usize, there: &[bool]) -> (Vec<T>, usize) {
     let before = there.iter().take(front).filter(|t| **t).count();
     let left: Vec<_> = all.into_iter().zip(there).filter(|(_, t)| **t).map(|(p, _)| p).collect();
     let on = before.min(left.len().saturating_sub(1));
@@ -108,7 +133,7 @@ fn tab_width(window: i32, tabs: usize) -> i32 {
 /// `few`: the short toolbar of a window for choosing.
 fn slimness(w: i32, few: bool) -> u8 {
     let w = if few { w + 560 } else { w };
-    if w < 1130 { 2 } else if w < 1330 { 1 } else { 0 }
+    if w < 1180 { 2 } else if w < 1450 { 1 } else { 0 }
 }
 thread_local!(static CSS: gtk::CssProvider = gtk::CssProvider::new());
 fn load_css() {
@@ -135,7 +160,14 @@ impl Win {
     pub fn new(app: &gtk::Application, reopen: bool, asked: bool) -> Rc<Win> {
         let w = Self::make(app, None);
         let (last, on) = if reopen { last_tabs() } else { (vec![], 0) };
-        last.into_iter().for_each(|p| w.new_tab(p, false));
+        for (p, beside) in last {
+            w.new_tab(p, false);
+            if let Some(b) = beside {
+                let p = w.tabs.borrow().last().unwrap().clone();
+                w.add_side(&p, b);
+                p.on.set(0);
+            }
+        }
         if on > 0 {
             w.on.set(on);
             w.show_tab();
@@ -201,7 +233,7 @@ impl Win {
         w.window.connect_close_request(move |x| {
             if let Some(p) = &me.pick {
                 config::set(|c| c.pick_size = (x.width(), x.height()));
-                me.tabs.borrow().iter().for_each(|t| t.close());
+                me.all().iter().for_each(|t| t.close());
                 me.info_stop.borrow().store(true, Ordering::Relaxed);
                 p.end(None);
                 return glib::Propagation::Proceed;
@@ -218,7 +250,7 @@ impl Win {
                 d.window.present();
                 return glib::Propagation::Stop;
             }
-            me.tab().save_widths();
+            me.all().iter().for_each(|t| t.save_widths());
             me.keep_tabs();
             config::set(|c| {
                 c.maximized = x.is_maximized();
@@ -226,7 +258,7 @@ impl Win {
                     c.size = (x.width(), x.height());
                 }
             });
-            me.tabs.borrow().iter().for_each(|t| t.close());
+            me.all().iter().for_each(|t| t.close());
             me.info_stop.borrow().store(true, Ordering::Relaxed);
             glib::Propagation::Proceed
         });
@@ -248,7 +280,18 @@ impl Win {
         self.ui.borrow().clone().unwrap()
     }
     pub fn tab(&self) -> Rc<Tab> {
+        self.pair().now()
+    }
+    fn pair(&self) -> Rc<Pair> {
         self.tabs.borrow()[self.on.get()].clone()
+    }
+    /// The other side, when the tab is split.
+    pub fn other(&self) -> Option<Rc<Tab>> {
+        if self.tabs.borrow().is_empty() { None } else { self.pair().other() }
+    }
+    /// Every list there is, on both sides.
+    fn all(&self) -> Vec<Rc<Tab>> {
+        self.tabs.borrow().iter().flat_map(|p| p.sides.borrow().clone()).collect()
     }
     pub fn dir(&self) -> PathBuf {
         if self.tabs.borrow().is_empty() { PathBuf::new() } else { self.tab().dir() }
@@ -497,9 +540,9 @@ impl Win {
     pub fn apply(self: &Rc<Self>) {
         crate::i18n::set(&config::get(|c| c.lang.clone()));
         load_css();
-        self.tab().save_widths();
+        self.all().iter().for_each(|t| t.save_widths());
         self.build();
-        for t in self.tabs.borrow().iter() {
+        for t in self.all().iter() {
             t.build(self);
             t.show(self);
             t.redraw();
@@ -510,7 +553,7 @@ impl Win {
 
     fn show_tab(self: &Rc<Self>) {
         let (ui, t) = (self.ui(), self.tab());
-        ui.stack.set_visible_child(&t.root);
+        ui.stack.set_visible_child(&self.pair().root);
         self.quiet.set(true);
         ui.search.set_text(&t.query.borrow());
         self.quiet.set(false);
@@ -522,6 +565,10 @@ impl Win {
         let (ui, t) = (self.ui(), self.tab());
         let dir = t.dir();
         self.draw_tabs();
+        let p = self.pair();
+        for (i, x) in p.sides.borrow().iter().enumerate() {
+            x.name_side(p.other().is_some(), i == p.on.get());
+        }
         ui.back.set_sensitive(t.at.get() > 0);
         ui.fwd.set_sensitive(t.at.get() + 1 < t.hist.borrow().len());
         ui.up.set_sensitive(dir.parent().is_some());
@@ -542,7 +589,8 @@ impl Win {
     }
     /// The window for choosing has an info panel of its own mind.
     fn info_on(&self) -> bool {
-        config::get(|c| if self.pick.is_some() { c.pick_info } else { c.info })
+        let split = self.other().is_some();
+        config::get(|c| if self.pick.is_some() { c.pick_info } else if split { c.split_info } else { c.info })
     }
     /// After a change to the sidebar, which tabs take their icons from.
     pub fn side_changed(self: &Rc<Self>) {
@@ -552,7 +600,7 @@ impl Win {
     /// The width the user gave the sidebar, as far as the window has room.
     fn fit_side(&self) {
         let info = if self.info_on() { 270 } else { 0 };
-        let room = self.window.width() - info - 300;
+        let room = self.window.width() - info - if self.other().is_some() { 420 } else { 300 };
         let want = config::get(|c| c.side_width);
         self.ui().sidebar.set_size_request(if self.window.width() > 0 { want.min(room.max(140)) } else { want }, -1);
     }
@@ -561,7 +609,9 @@ impl Win {
         clear(&ui.tabs);
         self.keep_tabs_soon();
         for (i, t) in self.tabs.borrow().iter().enumerate() {
-            let (d, name) = (t.dir(), system::title(&t.dir()));
+            let d = t.now().dir();
+            let name = t.sides.borrow().iter().map(|t| system::title(&t.dir())).collect::<Vec<_>>();
+            let name = if name.len() > 1 { name.iter().map(|n| format::isolate(n)).collect::<Vec<_>>().join(" | ") } else { name.concat() };
             let b = css(hbox(0), "tab");
             let w = self.clone();
             let main = button(system::icon_of(&d), Some(&name), &d.to_string_lossy(), move || w.select_tab(i));
@@ -625,7 +675,7 @@ impl Win {
                     move || f(&w, i)
                 };
                 w.menu_at(&g.widget().unwrap(), x, y, vec![
-                    item("copy", tr("dup_tab"), "", go(|w, i| { let p = w.tabs.borrow()[i].dir(); w.new_tab(p, true) })),
+                    item("copy", tr("dup_tab"), "", go(|w, i| { let p = w.tabs.borrow()[i].now().dir(); w.new_tab(p, true) })),
                     item_if(!w.closed.borrow().is_empty(), "refresh", tr("reopen_tab"), "Ctrl+Shift+T", go(|w, _| w.reopen())),
                     Row::Sep,
                     item_if(many, "x", tr("close_tab"), "Ctrl+W", go(|w, i| w.close_tab(i))),
@@ -785,6 +835,14 @@ impl Win {
             add(b("paste", tr("paste"), "Ctrl+V", false, work::paste), Some(Need::Paste));
             add(b("ren", tr("rename"), "F2", false, |w| w.tab().rename(w)), Some(Need::Any));
             add(b("trash", tr("delete"), "Delete", false, |w| work::trash(w, w.paths())), Some(Need::Any));
+            if self.other().is_some() {
+                let r = (self.pair().on.get() == 0) != rtl();
+                ui.act.append(&sep("vsep"));
+                for (icon, k, key, copy) in [(if r { "copy_r" } else { "copy_l" }, "copy_side", "Shift+F5", true), (if r { "move_r" } else { "move_l" }, "move_side", "Shift+F6", false)] {
+                    let w = self.clone();
+                    add(button(icon, None, &format!("{} ({key})", tr(k)), move || w.send(copy)), Some(Need::Any));
+                }
+            }
         }
         if self.pick.is_none() {
             ui.act.append(&sep("vsep"));
@@ -805,8 +863,17 @@ impl Win {
             ui.act.append(&x);
         }
         ui.act.append(&sep("vsep"));
+        if self.pick.is_none() {
+            let w = self.clone();
+            let x = button("split", None, &format!("{} (F3)", tr("split")), move || w.split());
+            if self.other().is_some() {
+                x.add_css_class("on");
+            }
+            ui.act.append(&x);
+        }
         let i = b("info", tr("info"), "", true, |w| {
-            config::set(|c| if w.pick.is_some() { c.pick_info = !c.pick_info } else { c.info = !c.info });
+            let split = w.other().is_some();
+            config::set(|c| if w.pick.is_some() { c.pick_info = !c.pick_info } else if split { c.split_info = !c.split_info } else { c.info = !c.info });
             w.draw_actions();
             w.selection_changed();
         });
@@ -849,7 +916,7 @@ impl Win {
     }
     /// Marks files in every tab that shows their folder.
     pub fn select_in(self: &Rc<Self>, dir: &Path, p: Vec<PathBuf>) {
-        for t in self.tabs.borrow().iter().filter(|t| t.dir() == dir && t.query.borrow().is_empty()) {
+        for t in self.all().iter().filter(|t| t.dir() == dir && t.query.borrow().is_empty()) {
             t.expect(p.clone(), false);
         }
     }
@@ -867,7 +934,7 @@ impl Win {
     /// Reads the open folders again. File watching does this too, but not on
     /// every network drive.
     pub fn files_changed(self: &Rc<Self>) {
-        for t in self.tabs.borrow().iter() {
+        for t in self.all().iter() {
             t.load(self, None);
         }
         self.update_actions();
@@ -875,7 +942,7 @@ impl Win {
     /// Tabs and sidebar entries go along with a folder that got a new name.
     pub fn follow(self: &Rc<Self>, from: &Path, to: &Path) {
         let new = |p: &Path| p.strip_prefix(from).ok().map(|r| if r.as_os_str().is_empty() { to.to_path_buf() } else { to.join(r) });
-        for t in self.tabs.borrow().iter() {
+        for t in self.all().iter() {
             t.hist.borrow_mut().iter_mut().for_each(|p| if let Some(n) = new(p) { *p = n });
         }
         config::set(|c| {
@@ -889,7 +956,7 @@ impl Win {
         self.refresh();
     }
     pub fn repaint(&self) {
-        self.tabs.borrow().iter().for_each(|t| t.repaint());
+        self.all().iter().for_each(|t| t.repaint());
     }
     /// One step is a tenth. The slider does the rest.
     pub fn zoom_by(self: &Rc<Self>, steps: f64) {
@@ -930,7 +997,7 @@ impl Win {
             let w = self.clone();
             move || {
                 config::set(|c| c.dirs_first = !c.dirs_first);
-                w.tabs.borrow().iter().for_each(|t| t.show(&w));
+                w.all().iter().for_each(|t| t.show(&w));
             }
         }));
         r.push(Row::Sep);
@@ -1027,11 +1094,12 @@ impl Win {
             return;
         }
         // names that are not valid text cannot be written to the settings
-        let tabs: Vec<_> = self.tabs.borrow().iter().map(|t| t.dir()).collect();
-        let on = tabs.iter().take(self.on.get()).filter(|p| p.to_str().is_some()).count();
-        let tabs: Vec<_> = tabs.into_iter().filter(|p| p.to_str().is_some()).collect();
-        if config::get(|c| c.keep_tabs && (c.tabs != tabs || c.tab != on)) {
-            config::set(|c| (c.tabs, c.tab) = (tabs, on));
+        let text = |p: &PathBuf| p.to_str().is_some();
+        let all: Vec<(PathBuf, Option<PathBuf>)> = self.tabs.borrow().iter().map(|p| { let s = p.sides.borrow(); (s[0].dir(), s.get(1).map(|t| t.dir()).filter(text)) }).collect();
+        let on = all.iter().take(self.on.get()).filter(|p| text(&p.0)).count();
+        let (tabs, beside): (Vec<_>, Vec<_>) = all.into_iter().filter(|p| text(&p.0)).unzip();
+        if config::get(|c| c.keep_tabs && (c.tabs != tabs || c.tab != on || c.beside != beside)) {
+            config::set(|c| (c.tabs, c.tab, c.beside) = (tabs, on, beside));
         }
     }
     /// Also while Klasor is open, so that a crash or a power cut loses nothing.
@@ -1051,22 +1119,117 @@ impl Win {
     // going places
     /// Goes to the tab that already shows this folder, or opens one.
     pub fn show_folder(self: &Rc<Self>, p: PathBuf) {
-        let i = self.tabs.borrow().iter().position(|t| t.dir() == p);
-        match i {
-            Some(i) => self.select_tab(i),
+        match self.find(&p) {
+            Some((i, k)) => self.front(i, k),
             None => self.new_tab(p, true),
         }
     }
+    /// The tab, and the side in it, that shows this folder; the front one first.
+    fn find(&self, p: &Path) -> Option<(usize, usize)> {
+        let tabs = self.tabs.borrow();
+        let on = self.on.get().min(tabs.len());
+        (on..tabs.len()).chain(0..on).find_map(|i| Some((i, tabs[i].sides.borrow().iter().position(|t| t.dir() == p)?)))
+    }
+    fn front(self: &Rc<Self>, i: usize, side: usize) {
+        self.tabs.borrow()[i].on.set(side);
+        if i == self.on.get() {
+            let w = self.clone();
+            glib::idle_add_local_once(move || w.show_tab());
+        } else {
+            self.select_tab(i);
+        }
+    }
+
+    // two sides
+    /// Keys and buttons work on this list from now on.
+    pub fn activate(self: &Rc<Self>, t: &Rc<Tab>) {
+        let p = self.pair();
+        let Some(i) = p.sides.borrow().iter().position(|x| Rc::ptr_eq(x, t)) else { return };
+        if p.on.replace(i) == i {
+            return;
+        }
+        self.quiet.set(true);
+        self.ui().search.set_text(&t.query.borrow());
+        self.quiet.set(false);
+        self.refresh();
+    }
+    fn add_side(self: &Rc<Self>, p: &Rc<Pair>, dir: PathBuf) {
+        let t = self.make_tab(dir);
+        p.now().save_widths();
+        p.sides.borrow_mut().push(t.clone());
+        p.on.set(1);
+        p.place();
+        p.sides.borrow()[0].build(self);
+        t.build(self);
+        t.load(self, None);
+        // half and half, while the panels around find their places
+        let end = glib::monotonic_time() + 400_000;
+        p.root.add_tick_callback(move |r, _| {
+            if r.width() > 0 && r.position() != r.width() / 2 {
+                r.set_position(r.width() / 2);
+            }
+            if r.width() > 0 && glib::monotonic_time() > end { glib::ControlFlow::Break } else { glib::ControlFlow::Continue }
+        });
+    }
+    /// Splits the tab, or leaves only the side in use.
+    fn split(self: &Rc<Self>) {
+        let p = self.pair();
+        match p.other() {
+            Some(t) => self.close_side(&t),
+            None => {
+                let dir = p.was.take().unwrap_or_else(|| self.dir());
+                self.open_side(&dir);
+            }
+        }
+    }
+    /// Shows a folder on the other side, which is opened if need be.
+    fn open_side(self: &Rc<Self>, dir: &Path) {
+        let p = self.pair();
+        match p.other() {
+            Some(t) => self.go_in(&t, dir),
+            None => {
+                self.add_side(&p, dir.into());
+                let w = self.clone();
+                glib::idle_add_local_once(move || w.show_tab());
+            }
+        }
+    }
+    fn close_side(self: &Rc<Self>, t: &Rc<Tab>) {
+        let Some(p) = self.tabs.borrow().iter().find(|p| p.sides.borrow().len() > 1 && p.sides.borrow().iter().any(|x| Rc::ptr_eq(x, t))).cloned() else { return };
+        t.save_widths();
+        t.close();
+        p.was.replace(Some(t.dir()));
+        p.sides.borrow_mut().retain(|x| !Rc::ptr_eq(x, t));
+        p.on.set(0);
+        p.place();
+        p.now().build(self);
+        let w = self.clone();
+        glib::idle_add_local_once(move || w.show_tab());
+    }
+    /// Copies or moves the marked files to the folder on the other side.
+    fn send(self: &Rc<Self>, copy: bool) {
+        let (Some(t), v) = (self.other(), self.paths()) else { return };
+        if v.is_empty() || self.in_trash() {
+            return;
+        }
+        if t.dir() == self.dir() {
+            return self.toast(tr("same_side"));
+        }
+        if self.in_archive() {
+            return self.toast(tr("ar_sealed"));
+        }
+        work::transfer(self, v, t.dir(), copy);
+    }
+
     /// Opens the folder of these files with the files marked.
     pub fn show_files(self: &Rc<Self>, p: Vec<PathBuf>) {
         let mut dirs: Vec<PathBuf> = p.iter().filter_map(|p| p.parent()).map(Into::into).collect();
         dirs.dedup();
         for d in dirs {
-            let i = self.tabs.borrow().iter().position(|t| t.dir() == d);
-            let t = match i {
-                Some(i) => {
-                    self.select_tab(i);
-                    self.tabs.borrow()[i].clone()
+            let t = match self.find(&d) {
+                Some((i, k)) => {
+                    self.front(i, k);
+                    self.tabs.borrow()[i].now()
                 }
                 None => {
                     self.new_tab(d.clone(), true);
@@ -1077,20 +1240,58 @@ impl Win {
             t.load(self, None);
         }
     }
-    pub fn new_tab(self: &Rc<Self>, p: PathBuf, front: bool) {
-        // a window for choosing has one tab only
-        if self.pick.is_some() && !self.tabs.borrow().is_empty() {
-            return self.go(&p);
-        }
+    fn make_tab(self: &Rc<Self>, p: PathBuf) -> Rc<Tab> {
         let t = Tab::new(p);
-        self.ui().stack.add_child(&t.root);
         let w = Rc::downgrade(self);
         t.sel.connect_selection_changed(move |_, _, _| {
             if let Some(w) = w.upgrade() {
                 w.selection_changed();
             }
         });
-        self.tabs.borrow_mut().push(t.clone());
+        // touching a side with any button brings the keys and buttons to it
+        let g = gtk::GestureClick::new();
+        g.set_button(0);
+        g.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let (w, me) = (Rc::downgrade(self), Rc::downgrade(&t));
+        g.connect_pressed(move |_, _, _, _| {
+            if let (Some(w), Some(t)) = (w.upgrade(), me.upgrade()) {
+                w.activate(&t);
+            }
+        });
+        t.pane.add_controller(g);
+        let (w, me) = (Rc::downgrade(self), Rc::downgrade(&t));
+        on_click(&t.head, 1, move |_, _, _, _| {
+            if let (Some(w), Some(t)) = (w.upgrade(), me.upgrade()) {
+                w.activate(&t);
+                t.focus();
+            }
+        });
+        let (w, me) = (Rc::downgrade(self), Rc::downgrade(&t));
+        let x = css(button("", None, tr("close_side"), move || {
+            if let (Some(w), Some(t)) = (w.upgrade(), me.upgrade()) {
+                // after the click is over: this takes the button away
+                glib::idle_add_local_once(move || w.close_side(&t));
+            }
+        }), "x");
+        x.set_child(Some(&Glyph::sized("x", 14)));
+        x.set_valign(gtk::Align::Center);
+        t.head.append(&x);
+        t
+    }
+    pub fn new_tab(self: &Rc<Self>, p: PathBuf, front: bool) {
+        // a window for choosing has one tab only
+        if self.pick.is_some() && !self.tabs.borrow().is_empty() {
+            return self.go(&p);
+        }
+        let t = self.make_tab(p);
+        let root = gtk::Paned::new(gtk::Orientation::Horizontal);
+        root.set_shrink_start_child(false);
+        root.set_shrink_end_child(false);
+        root.set_wide_handle(true);
+        let p = Rc::new(Pair { sides: RefCell::new(vec![t.clone()]), on: Cell::new(0), root, was: RefCell::default() });
+        p.place();
+        self.ui().stack.add_child(&p.root);
+        self.tabs.borrow_mut().push(p);
         t.build(self);
         t.load(self, None);
         if front || self.tabs.borrow().len() == 1 {
@@ -1121,8 +1322,8 @@ impl Win {
             return self.window.close();
         }
         let t = self.tabs.borrow_mut().remove(i);
-        t.close();
-        self.closed.borrow_mut().push(t.dir());
+        t.sides.borrow().iter().for_each(|t| t.close());
+        self.closed.borrow_mut().push(t.now().dir());
         self.ui().stack.remove(&t.root);
         let on = self.on.get();
         if on > i || on >= self.tabs.borrow().len() {
@@ -1143,7 +1344,9 @@ impl Win {
         }
     }
     pub fn go(self: &Rc<Self>, p: &Path) {
-        let t = self.tab();
+        self.go_in(&self.tab(), p);
+    }
+    fn go_in(self: &Rc<Self>, t: &Rc<Tab>, p: &Path) {
         if t.dir() != p || !t.query.borrow().is_empty() {
             t.save_widths();
             if t.dir() != p {
@@ -1153,7 +1356,7 @@ impl Win {
                 h.push(p.into());
                 t.at.set(i);
             }
-            self.arrive(&t, None);
+            self.arrive(t, None);
         }
     }
     fn arrive(self: &Rc<Self>, t: &Rc<Tab>, select: Option<PathBuf>) {
@@ -1307,6 +1510,9 @@ impl Win {
             if has("open_tab") {
                 r.push(item("plus", tr("open_tab"), "", on(|w, _| w.tab().selected().into_iter().filter(|e| e.is_dir).for_each(|e| w.new_tab(e.path, false)))));
             }
+            if has("open_side") {
+                r.push(item_if(one, "split", tr("open_side"), "", on(|w, e| w.open_side(&e.path))));
+            }
             if has("terminal") {
                 r.push(item_if(one, "term", tr("terminal"), "", on(|w, e| w.terminal(&e.path))));
             }
@@ -1324,6 +1530,10 @@ impl Win {
         }
         if has("copy_to") {
             r.push(item("copy", tr("copy_to"), "", on(|w, _| work::choose(w, w.paths(), true))));
+        }
+        if self.other().is_some() {
+            r.push(item("mv", tr("move_side"), "Shift+F6", on(|w, _| w.send(false))));
+            r.push(item("copy", tr("copy_side"), "Shift+F5", on(|w, _| w.send(true))));
         }
         let packed = has("extract") && s.iter().all(|e| !e.is_dir && pack::is_archive(&e.name));
         if packed || has("compress") {
@@ -1410,7 +1620,7 @@ impl Win {
     }
     fn toggle_hidden(self: &Rc<Self>) {
         config::set(|c| c.hidden = !c.hidden);
-        self.tabs.borrow().iter().for_each(|t| t.show(self));
+        self.all().iter().for_each(|t| t.show(self));
     }
 
     /// Column choices in the header's own menu.
@@ -1468,6 +1678,10 @@ impl Win {
         let (ctrl, alt, shift) = (m.contains(M::CONTROL_MASK), m.contains(M::ALT_MASK), m.contains(M::SHIFT_MASK));
         let focus = gtk::prelude::GtkWindowExt::focus(&self.window);
         let typing = focus.as_ref().is_some_and(|f| f.is::<gtk::Text>());
+        // the keyboard may have wandered to the other side
+        if let Some(t) = self.other().filter(|t| focus.as_ref().is_some_and(|f| f.is_ancestor(&t.root))) {
+            self.activate(&t);
+        }
         let in_files = focus.as_ref().is_some_and(|f| f.is_ancestor(&self.tab().root));
         if let Some(p) = &self.pick {
             let in_bar = focus.as_ref().is_some_and(|f| f.is_ancestor(&p.bar));
@@ -1536,6 +1750,13 @@ impl Win {
             return true;
         }
         match key {
+            K::F5 | K::F6 if shift && !typing => self.send(key == K::F5),
+            K::F3 if self.pick.is_none() => self.split(),
+            K::Tab if in_files && !typing && self.other().is_some() => {
+                let t = self.other().unwrap();
+                self.activate(&t);
+                t.focus();
+            }
             K::F5 => self.tab().load(self, None),
             K::Escape if typing && !focus.as_ref().is_some_and(|f| f.is_ancestor(&self.ui().search)) => return false,
             K::Escape if typing => {

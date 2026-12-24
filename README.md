@@ -14,6 +14,7 @@ Klasor is meant to need no getting used to: if you have ever used a file manager
 - Three views (icons, list, details), each folder remembering its own view, sorting and size
 - Sorting with folders first or mixed in, and grouping by day or type
 - **Your own sidebar**: lists of folders with your names, colors and icons, placed anywhere, above or below the system folders
+- **Two folders side by side** in any tab, with dragging, copying and moving between them; split tabs come back when Klasor opens again
 - **Quick look** with Space: PDF, pictures, Word and OpenDocument texts, and plain text, without opening an app
 - **Rename many files at once**: replace text, add text or a date, or number them, with every new name shown before anything happens
 - New folder, copy, cut, paste, move, rename (click a selected name, or F2), trash and restore, all with **undo and redo**
@@ -65,6 +66,9 @@ cargo run --release
 | Ctrl+Z, Ctrl+Y | Undo, redo |
 | Ctrl+Shift+N, F2 | New folder, rename (one file or many) |
 | Space | Quick look; arrows go to the next file |
+| F3 | Two sides, or back to one |
+| Tab | To the other side |
+| Shift+F5, Shift+F6 | Copy, move to the other side |
 | Delete, Shift+Delete | Trash, delete for good |
 | Ctrl+scroll, Ctrl+plus, Ctrl+minus, Ctrl+0 | Larger or smaller files and text, back to normal |
 | Ctrl+T | New tab, with its path marked for copying |
