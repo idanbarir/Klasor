@@ -107,6 +107,9 @@ pub fn css() -> String {
         let c = hex(mark(n, d).unwrap());
         s += &format!(".klasor button.sw-{n}{{background:{c};}}\n.klasor .hue-{n},.klasor glyph.hue-{n}{{color:{c};}}\n");
     }
+    for p in (80..=180).step_by(5) {
+        s += &format!(".klasor .files.t{p}{{font-size:{}px;}}\n.klasor .files.t{p} .small{{font-size:{}px;}}\n", (text * p) as f64 / 100., ((text * p) as f64 * 0.0088).round());
+    }
     s + include_str!("style.css")
 }
 

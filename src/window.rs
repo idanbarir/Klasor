@@ -4,7 +4,7 @@ use crate::config;
 use crate::files::Entry;
 use crate::i18n::{count, rtl, tr, trn};
 use crate::icons::Glyph;
-use crate::tab::{set_view, view_of, State, Tab};
+use crate::tab::{normal_zoom, set_view, view_of, State, Tab};
 use crate::ui::*;
 use crate::ops::Ops;
 use crate::{dialogs, format, icons, keys, sidebar, system, theme, work};
@@ -62,6 +62,7 @@ pub struct Win {
     narrow: Cell<u8>,
     pub jobs: gtk::Box,
     closing: Cell<bool>,
+    fine: Cell<Option<f64>>,
 }
 
 pub async fn space(p: PathBuf) -> Option<(u64, u64)> {
@@ -111,6 +112,7 @@ impl Win {
             narrow: Cell::new(slimness(a)),
             jobs: css(vbox(10), "jobs"),
             closing: Cell::new(false),
+            fine: Cell::new(None),
         });
         w.actions();
         w.keys();
@@ -194,7 +196,7 @@ impl Win {
         let tabs = hbox(3);
         tabs.set_valign(gtk::Align::End);
         tabs.set_hexpand(false);
-        let plus = css(button("plus", None, &format!("{} (Ctrl+T)", tr("new_tab")), me(|w| w.new_tab(glib::home_dir(), true))), "plus");
+        let plus = css(button("plus", None, &format!("{} (Ctrl+T)", tr("new_tab")), me(|w| w.blank_tab())), "plus");
         plus.set_valign(gtk::Align::End);
         strip.append(&tabs);
         strip.append(&plus);
@@ -496,6 +498,7 @@ impl Win {
         e.set_text(&self.dir().to_string_lossy());
         ui.crumbs.append(&e);
         e.grab_focus();
+        e.select_region(0, -1);
         let w = self.clone();
         e.connect_activate(move |e| {
             let p = system::typed_path(&e.text(), &w.dir());
@@ -521,7 +524,7 @@ impl Win {
         let k = gtk::EventControllerKey::new();
         let (d, w) = (done.clone(), self.clone());
         k.connect_key_pressed(move |_, key, _, _| {
-            if key == gdk::Key::Escape {
+            if matches!(key, gdk::Key::Escape | gdk::Key::Down) {
                 d();
                 w.tab().focus();
                 return glib::Propagation::Stop;
@@ -658,6 +661,15 @@ impl Win {
     }
     pub fn repaint(&self) {
         self.tabs.borrow().iter().for_each(|t| t.repaint());
+    }
+    /// One step is a tenth. The slider does the rest.
+    pub fn zoom_by(self: &Rc<Self>, steps: f64) {
+        let z = &self.ui().zoom;
+        let now = self.fine.get().filter(|f| (f - z.value()).abs() < 1.).unwrap_or(z.value());
+        let new = (now * 1.1f64.powf(steps.clamp(-3., 3.))).clamp(40., 160.);
+        // the slider holds whole numbers; small touchpad steps add up here
+        self.fine.set(Some(new));
+        z.set_value(new.round());
     }
     fn set_kind(self: &Rc<Self>, k: &str) {
         let t = self.tab();
@@ -799,6 +811,13 @@ impl Win {
         } else {
             self.draw_tabs();
         }
+    }
+    /// A new tab, with its path marked: ready to copy or to type over.
+    fn blank_tab(self: &Rc<Self>) {
+        self.new_tab(glib::home_dir(), true);
+        // after the click is over, or the button would take the focus back
+        let w = self.clone();
+        glib::idle_add_local_once(move || w.edit_path());
     }
     fn select_tab(self: &Rc<Self>, i: usize) {
         if i < self.tabs.borrow().len() && i != self.on.get() {
@@ -1094,10 +1113,19 @@ impl Win {
                 self.select_tab((self.on.get() + if shift { n - 1 } else { 1 }) % n);
                 return true;
             }
+            match key {
+                K::plus | K::equal | K::KP_Add => self.zoom_by(1.),
+                K::minus | K::KP_Subtract => self.zoom_by(-1.),
+                K::_0 | K::KP_0 => self.ui().zoom.set_value(normal_zoom(&self.dir()) as f64),
+                _ => {}
+            }
+            if matches!(key, K::plus | K::equal | K::KP_Add | K::minus | K::KP_Subtract | K::_0 | K::KP_0) {
+                return true;
+            }
             let Some(c) = keys::letter(key, code) else { return false };
             match (c, shift) {
                 ('t', true) => self.reopen(),
-                ('t', _) => self.new_tab(glib::home_dir(), true),
+                ('t', _) => self.blank_tab(),
                 ('w', _) => self.close_tab(self.on.get()),
                 ('f', _) => { self.ui().search.grab_focus(); }
                 ('l', _) => self.edit_path(),

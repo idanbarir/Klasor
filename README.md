@@ -63,6 +63,7 @@ cargo run --release
 | Ctrl+Z, Ctrl+Y | Undo, redo |
 | Ctrl+Shift+N, F2 | New folder, rename |
 | Delete, Shift+Delete | Trash, delete for good |
+| Ctrl+scroll, Ctrl+plus, Ctrl+minus, Ctrl+0 | Larger or smaller files and text, back to normal |
 | Ctrl+F, Ctrl+L | Search, type a path |
 | Ctrl+H, F5 | Hidden files, refresh |
 | Alt+Enter, Ctrl+, | Properties, settings |

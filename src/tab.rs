@@ -47,6 +47,10 @@ pub struct Tab {
     /// Counts events; a pending click-to-rename is dropped when it moves on.
     pub slow: Cell<u32>,
     takes: Cell<bool>,
+    /// Size of the text now, in percent.
+    percent: Cell<i32>,
+    /// Widths of the columns at 100%.
+    widths: RefCell<HashMap<String, f64>>,
 }
 
 /// How a folder is shown: its own memory, or the defaults.
@@ -74,6 +78,22 @@ pub fn set_view(p: &Path, f: impl FnOnce(&mut View)) {
 
 fn entry(o: &glib::Object) -> Entry {
     o.downcast_ref::<glib::BoxedAnyObject>().unwrap().borrow::<Entry>().clone()
+}
+/// The size a folder starts with.
+pub fn normal_zoom(p: &Path) -> i32 {
+    let pics = config::get(|c| c.per_folder) && system::special("pictures").is_some_and(|d| p.starts_with(d));
+    if pics { 110 } else { 64 }
+}
+/// Text grows with the icons, in steps of 5%. At the sizes folders start
+/// with it is 100%; big pictures alone do not call for big names.
+fn text_percent(v: &View) -> i32 {
+    let z = v.zoom as f64;
+    let calm = if v.view == "icons" { 110. } else { 64. };
+    let p = if z < 64. { 100. - (64. - z) * 0.7 } else if z <= calm { 100. } else { 100. + (z - calm) * if v.view == "icons" { 0.7 } else { 0.8 } };
+    (p / 5.).round() as i32 * 5
+}
+fn scaled(w: f64, percent: i32) -> i32 {
+    (w * percent as f64 / 100.).round() as i32
 }
 fn icon_px(v: &View) -> i32 {
     if v.view == "icons" { v.zoom } else { (v.zoom as f64 * 0.4 + 2.).round() as i32 }
@@ -118,6 +138,8 @@ impl Tab {
             after: RefCell::default(),
             slow: Cell::new(0),
             takes: Cell::new(false),
+            percent: Cell::new(100),
+            widths: RefCell::default(),
         })
     }
     pub fn dir(&self) -> PathBuf {
@@ -446,6 +468,40 @@ impl Tab {
     pub fn set_zoom(&self, v: &View) {
         let px = icon_px(v);
         self.icons.borrow_mut().retain(|i| i.upgrade().map(|i| i.set_size(px)).is_some());
+        self.scale_text(v);
+    }
+    fn scale_text(&self, v: &View) {
+        let (old, new) = (self.percent.get(), text_percent(v));
+        if old == new {
+            return;
+        }
+        self.scroll.remove_css_class(&format!("t{old}"));
+        self.scroll.add_css_class(&format!("t{new}"));
+        self.percent.set(new);
+        // the columns keep their proportions
+        self.learn_widths(old);
+        for c in self.sized_columns() {
+            let w = c.id().and_then(|i| self.widths.borrow().get(i.as_str()).copied());
+            c.set_fixed_width(scaled(w.unwrap_or(120.), new));
+        }
+    }
+    /// Notes the columns the user made wider or narrower. The others keep
+    /// their exact width, so that rounding does not add up.
+    fn learn_widths(&self, percent: i32) {
+        for c in self.sized_columns() {
+            let Some(id) = c.id() else { continue };
+            let mut all = self.widths.borrow_mut();
+            if all.get(id.as_str()).is_none_or(|w| scaled(*w, percent) != c.fixed_width()) {
+                all.insert(id.to_string(), c.fixed_width() as f64 * 100. / percent as f64);
+            }
+        }
+    }
+    /// Every column but the name, which takes what is left.
+    fn sized_columns(&self) -> Vec<gtk::ColumnViewColumn> {
+        let c = self.scroll.child();
+        let Some(v) = c.and_downcast_ref::<gtk::ColumnView>() else { return vec![] };
+        let l = v.columns();
+        (0..l.n_items()).filter_map(|i| l.item(i).and_downcast::<gtk::ColumnViewColumn>()).filter(|c| c.fixed_width() > 0 && c.id().is_some_and(|i| i != "name")).collect()
     }
 
     /// Builds the view the folder asks for.
@@ -453,6 +509,9 @@ impl Tab {
         let v = view_of(&self.dir());
         self.icons.borrow_mut().clear();
         self.cells.borrow_mut().clear();
+        // the old view goes first, so that only its text is scaled here
+        self.scroll.set_child(gtk::Widget::NONE);
+        self.scale_text(&v);
         let single = config::get(|c| c.click == "single");
         let tasks: Tasks = Rc::default();
         let act = {
@@ -505,6 +564,17 @@ impl Tab {
         });
         self.scroll.add_controller(g);
         if !self.takes.replace(true) {
+            // Ctrl with the wheel makes the files larger or smaller
+            let z = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
+            z.set_propagation_phase(gtk::PropagationPhase::Capture);
+            let win = Rc::downgrade(w);
+            z.connect_scroll(move |z, _, dy| {
+                let (true, Some(w)) = (z.current_event_state().contains(gdk::ModifierType::CONTROL_MASK), win.upgrade()) else { return glib::Propagation::Proceed };
+                // a wheel moves in whole steps, a touchpad in many small ones
+                w.zoom_by(if z.unit() == gdk::ScrollUnit::Surface { -dy / 25. } else { -dy });
+                glib::Propagation::Stop
+            });
+            self.scroll.add_controller(z);
             let t = Rc::downgrade(self);
             crate::work::accept(w, &self.scroll, false, move || t.upgrade().filter(|t| t.query.borrow().is_empty()).map(|t| t.dir()));
         }
@@ -648,9 +718,6 @@ impl Tab {
             texts.append(&name);
             texts.append(&sub);
             c.append(&texts);
-            if kind == "list" {
-                c.set_size_request(230, -1);
-            }
             // the full name appears only where it did not fit
             name.set_has_tooltip(true);
             let l = li.downgrade();
@@ -701,7 +768,9 @@ impl Tab {
             if id == "name" {
                 c.set_expand(true);
             } else {
-                c.set_fixed_width(config::get(|c| c.widths.get(id).copied()).unwrap_or(width));
+                let w = config::get(|c| c.widths.get(id).copied()).unwrap_or(width);
+                self.widths.borrow_mut().insert(id.into(), w as f64);
+                c.set_fixed_width(scaled(w as f64, self.percent.get()));
             }
             if id != "details" {
                 // only marks the column as sortable; the sorting itself is in files.rs
@@ -779,11 +848,12 @@ impl Tab {
         });
     }
     pub fn save_widths(&self) {
-        let c = self.scroll.child();
-        let Some(v) = c.and_downcast_ref::<gtk::ColumnView>() else { return };
-        let cols = v.columns();
-        let w: Vec<_> = (0..cols.n_items()).filter_map(|i| cols.item(i).and_downcast::<gtk::ColumnViewColumn>()).filter(|c| c.fixed_width() > 0).filter_map(|c| Some((c.id()?.to_string(), c.fixed_width()))).filter(|c| c.0 != "name").collect();
-        config::set(|c| c.widths.extend(w));
+        // kept as they are at 100%
+        self.learn_widths(self.percent.get());
+        let w: Vec<_> = self.widths.borrow().iter().map(|(k, w)| (k.clone(), w.round() as i32)).collect();
+        if !w.is_empty() {
+            config::set(|c| c.widths.extend(w));
+        }
     }
     pub fn redraw(&self) {
         icons::reset();
@@ -793,5 +863,20 @@ impl Tab {
 fn drop_tasks(ts: &Tasks, o: &glib::Object) {
     if let Some(v) = ts.borrow_mut().remove(o.downcast_ref::<gtk::ListItem>().unwrap()) {
         v.into_iter().for_each(|h| h.abort());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn text_follows_the_size() {
+        let p = |view: &str, zoom| text_percent(&View { view: view.into(), zoom, ..View::default() });
+        assert_eq!((p("details", 64), p("list", 64), p("icons", 64), p("icons", 110)), (100, 100, 100, 100));
+        for v in ["details", "list", "icons"] {
+            let all: Vec<i32> = (40..=160).map(|z| p(v, z)).collect();
+            assert!(all.windows(2).all(|w| w[0] <= w[1]), "{v} never jumps back");
+            assert!(*all.first().unwrap() >= 80 && *all.last().unwrap() <= 180 && all.iter().all(|x| (80..=180).contains(x) && x % 5 == 0));
+        }
     }
 }

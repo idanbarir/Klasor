@@ -144,3 +144,7 @@ window.klasor.csd{border-radius:12px;}
 .klasor listview>header{background:none;border:none;padding:0;}
 .group{padding:12px 8px 4px;}
 .group .bold{color:@k_acc;}
+
+/* with large text the list scrolls sideways before names vanish */
+.klasor .namecell{min-width:13em;}
+.klasor .lrow{min-width:17em;}
