@@ -602,7 +602,7 @@ pub fn properties(w: &Rc<Win>, e: &Entry) {
     d.window.present();
 }
 
-const SECTIONS: &[&str] = &["s_look", "s_files", "s_mouse", "s_menu", "s_side", "s_apps"];
+const SECTIONS: &[&str] = &["s_look", "s_files", "s_mouse", "s_menu", "s_side", "s_apps", "s_about"];
 /// Actions of the right-click menu that can be switched off.
 pub const MENU: &[&str] = &["open_with", "open_tab", "terminal", "move_to", "copy_to", "pin", "copy_path", "delete_perm", "properties"];
 
@@ -665,6 +665,7 @@ impl Set {
             "s_mouse" => self.mouse(),
             "s_menu" => self.menu(),
             "s_apps" => self.apps(),
+            "s_about" => self.about(),
             _ => self.side(),
         }
         gtk::prelude::GtkWindowExt::set_focus(&self.window, gtk::Widget::NONE);
@@ -798,6 +799,33 @@ impl Set {
         for k in ["modified", "type", "size", "details"] {
             self.sw(tr(k), c.column(k), move |c, v| { c.columns.insert(k.into(), v); });
         }
+    }
+    fn about(self: &Rc<Self>) {
+        let h = hbox(16);
+        h.append(&crate::icons::logo(64, self.window.scale_factor()));
+        let v = vbox(2);
+        v.set_valign(gtk::Align::Center);
+        v.append(&css(label("Klasor"), "title"));
+        // can be marked and copied, for reporting a problem
+        let n = label(&trn("ab_version", env!("CARGO_PKG_VERSION")));
+        n.set_selectable(true);
+        n.set_focusable(false);
+        v.append(&n);
+        h.append(&v);
+        h.set_margin_bottom(14);
+        self.body.append(&h);
+        self.body.append(&wrap_label(tr("ab_what")));
+        self.body.append(&wrap_label("© 2026 Idan Barir"));
+        self.body.append(&css(wrap_label(tr("ab_license")), "dim"));
+        let r = css(hbox(8), "bt");
+        r.set_margin_top(14);
+        for (t, path) in [("ab_site", ""), ("ab_news", "/releases"), ("ab_report", "/issues")] {
+            let w = self.window.clone();
+            r.append(&button("", Some(tr(t)), "", move || {
+                gtk::UriLauncher::new(&format!("{}{path}", env!("CARGO_PKG_REPOSITORY"))).launch(Some(&w), gio::Cancellable::NONE, |_| ());
+            }));
+        }
+        self.body.append(&r);
     }
     /// Klasor in place of the system's file manager.
     fn apps(self: &Rc<Self>) {

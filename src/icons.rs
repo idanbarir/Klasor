@@ -96,6 +96,28 @@ fn fill(cr: &cairo::Context, d: &str, c: [f64; 3]) {
     let _ = cr.fill();
 }
 
+/// Klasor's own icon, the same as in data/icons; drawn here so that it shows
+/// without an SVG loader.
+pub fn logo(size: i32, scale: i32) -> gtk::Image {
+    let t = surface(size as f64, size as f64, scale as f64, |cr| {
+        cr.scale(size as f64 / 128., size as f64 / 128.);
+        fill(cr, "M12 34a10 10 0 0 1 10-10h27a8 8 0 0 1 6 2.7L64 37h42a10 10 0 0 1 10 10v20H12z", rgb(0x2f5f73));
+        fill(cr, "M26 42h76v40H26z", rgb(0xf4f6f7));
+        cr.new_path();
+        path(cr, "M34 50h36M34 58h26");
+        let c = rgb(0xa9b7bd);
+        cr.set_source_rgb(c[0], c[1], c[2]);
+        cr.set_line_width(4.);
+        cr.set_line_cap(cairo::LineCap::Round);
+        let _ = cr.stroke();
+        fill(cr, "M12 58h104v38a10 10 0 0 1-10 10H22a10 10 0 0 1-10-10z", rgb(0x5f9bb0));
+        fill(cr, "M12 58h104v5H12z", rgb(0x7fb4c6));
+        fill(cr, "M84 58h16v30l-8-7-8 7z", rgb(0xd9583f));
+    });
+    let i = gtk::Image::from_paintable(t.as_ref());
+    i.set_pixel_size(size);
+    i
+}
 fn draw_folder(cr: &cairo::Context) {
     let c = theme::colors();
     fill(cr, "M5 14a4 4 0 0 1 4-4h15l6 7h25a4 4 0 0 1 4 4v29H5z", c.folder_back);
