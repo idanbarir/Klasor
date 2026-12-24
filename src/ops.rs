@@ -1,0 +1,818 @@
+//! Changing files: copy, move, rename, trash, delete, and undoing it.
+//!
+//! The rules this module keeps:
+//! * System folders and the home folder itself are never changed (`risk`).
+//! * Nothing is ever overwritten. Every file arrives under a free name with a
+//!   rename that fails if the name is taken. "Replace" first puts the old file
+//!   in the trash.
+//! * A file is copied under a temporary name and renamed when complete, so an
+//!   interrupted copy never looks like a finished one.
+//! * Moving to another drive removes the original only after the whole copy is
+//!   written to the disk and compared.
+//! * Every change is recorded as a `Step`, and undoing never destroys data:
+//!   what undo takes away goes to the trash.
+
+use gtk::glib;
+use std::ffi::{CString, OsStr, OsString};
+use std::fs::{self, File, Metadata};
+use std::io::{self, ErrorKind};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Risk {
+    Normal,
+    /// Settings, keys, the standard folders: ask twice.
+    Careful,
+    /// The system and the home folder itself: refuse.
+    Never,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub enum Step {
+    Moved { from: PathBuf, to: PathBuf },
+    Made { path: PathBuf },
+    /// `file` is where it lies in the trash.
+    Trashed { from: PathBuf, file: PathBuf },
+}
+#[derive(Debug)]
+pub enum Fault {
+    Io(io::Error),
+    Stopped,
+    /// The drive has no trash that can be used.
+    NoTrash,
+    /// A folder into itself.
+    Inside,
+    /// Not a file, folder or link.
+    Special,
+    Protected,
+    NoSpace,
+}
+impl From<io::Error> for Fault {
+    fn from(e: io::Error) -> Self {
+        match e.raw_os_error() {
+            Some(libc::ENOSPC | libc::EDQUOT) => Fault::NoSpace,
+            _ => Fault::Io(e),
+        }
+    }
+}
+type Res<T> = Result<T, Fault>;
+
+/// How a running job is watched and stopped.
+pub struct Job<'a> {
+    pub stop: &'a AtomicBool,
+    pub bytes: &'a dyn Fn(u64),
+}
+impl Job<'_> {
+    fn check(&self) -> Res<()> {
+        if self.stop.load(Ordering::Relaxed) { Err(Fault::Stopped) } else { Ok(()) }
+    }
+}
+
+/// The places the rules depend on. Passed in, so that tests never come near
+/// the real ones.
+#[derive(Clone, Debug)]
+pub struct Ops {
+    home: PathBuf,
+    trash: PathBuf,
+    /// Documents, Pictures and the like.
+    standard: Vec<PathBuf>,
+    system: &'static [&'static str],
+}
+
+pub fn exists(p: &Path) -> bool {
+    p.symlink_metadata().is_ok()
+}
+fn cstr(p: &Path) -> io::Result<CString> {
+    CString::new(p.as_os_str().as_bytes()).map_err(|_| io::Error::from(ErrorKind::InvalidInput))
+}
+/// A rename that refuses to replace anything.
+fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    let (a, b) = (cstr(from)?, cstr(to)?);
+    // SAFETY: both are valid NUL-terminated strings that outlive the call.
+    let r = unsafe { libc::syscall(libc::SYS_renameat2, libc::AT_FDCWD, a.as_ptr(), libc::AT_FDCWD, b.as_ptr(), libc::RENAME_NOREPLACE) };
+    if r == 0 {
+        return Ok(());
+    }
+    let e = io::Error::last_os_error();
+    // some network and FUSE drives do not know the flag: look first, then rename
+    if matches!(e.raw_os_error(), Some(libc::EINVAL | libc::ENOSYS | libc::EOPNOTSUPP)) {
+        if exists(to) {
+            return Err(ErrorKind::AlreadyExists.into());
+        }
+        return fs::rename(from, to);
+    }
+    Err(e)
+}
+/// "name (2).ext": the first form of `name` that is free in `dir`.
+pub fn free_name(dir: &Path, name: &OsStr, is_dir: bool) -> PathBuf {
+    let first = dir.join(name);
+    if !exists(&first) {
+        return first;
+    }
+    let text = name.to_string_lossy();
+    let (stem, ext) = match name.to_str().filter(|_| !is_dir).map(crate::format::split_ext) {
+        Some((s, e)) if !e.is_empty() => (s, format!(".{e}")),
+        _ => (&*text, String::new()),
+    };
+    // "a (2)" becomes "a (3)", not "a (2) (2)"
+    let (stem, from) = match stem.strip_suffix(')').and_then(|s| s.rsplit_once(" (")).and_then(|(s, n)| Some((s, n.parse::<u32>().ok()?))) {
+        Some((s, n)) if !s.is_empty() && n < 999 => (s, n + 1),
+        _ => (stem, 2),
+    };
+    let mut stem = stem.to_string();
+    (from..)
+        .map(|n| {
+            let tail = format!(" ({n}){ext}");
+            while stem.len() + tail.len() > 255 && stem.pop().is_some() {}
+            dir.join(format!("{stem}{tail}"))
+        })
+        .find(|p| !exists(p))
+        .unwrap()
+}
+/// Runs `put` with free names until one works, in case another program takes
+/// the name in between.
+fn placed(dir: &Path, name: &OsStr, is_dir: bool, put: impl Fn(&Path) -> io::Result<()>) -> io::Result<PathBuf> {
+    for _ in 0..50 {
+        let to = free_name(dir, name, is_dir);
+        match put(&to) {
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+            r => return r.map(|_| to),
+        }
+    }
+    Err(ErrorKind::AlreadyExists.into())
+}
+pub fn valid_name(n: &str) -> bool {
+    !n.is_empty() && n != "." && n != ".." && n.len() <= 255 && !n.contains(['/', '\0'])
+}
+fn file_name(p: &Path) -> Res<&OsStr> {
+    p.file_name().ok_or(Fault::Protected)
+}
+/// The path without links on the way, but keeping `p` itself if it is one.
+fn real(p: &Path) -> PathBuf {
+    match (p.parent().and_then(|d| d.canonicalize().ok()), p.file_name()) {
+        (Some(d), Some(n)) => d.join(n),
+        _ => p.to_path_buf(),
+    }
+}
+/// Bytes in a file or a whole folder, for the progress bar.
+pub fn weigh(p: &Path, stop: &AtomicBool) -> u64 {
+    let (mut todo, mut n) = (vec![p.to_path_buf()], 0);
+    while let Some(p) = todo.pop() {
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
+        let Ok(m) = p.symlink_metadata() else { continue };
+        if m.is_dir() {
+            todo.extend(fs::read_dir(&p).into_iter().flatten().flatten().map(|e| e.path()));
+        } else if m.is_file() {
+            n += m.len();
+        }
+    }
+    n
+}
+fn census(p: &Path) -> usize {
+    let inside = p.symlink_metadata().is_ok_and(|m| m.is_dir());
+    1 + if inside { fs::read_dir(p).into_iter().flatten().flatten().map(|e| census(&e.path())).sum() } else { 0 }
+}
+pub fn free_space(p: &Path) -> Option<u64> {
+    let c = cstr(p).ok()?;
+    let mut s = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: statvfs fills the struct when it returns 0.
+    let s = unsafe { (libc::statvfs(c.as_ptr(), s.as_mut_ptr()) == 0).then(|| s.assume_init()) }?;
+    Some(s.f_bavail as u64 * s.f_frsize as u64)
+}
+fn device(p: &Path) -> Option<u64> {
+    p.metadata().ok().map(|m| m.dev())
+}
+/// Would moving into `dir` stay on the same drive?
+pub fn same_drive(p: &Path, dir: &Path) -> bool {
+    p.parent().and_then(device).is_some_and(|d| Some(d) == device(dir))
+}
+fn temp_name(dir: &Path) -> PathBuf {
+    static N: AtomicU32 = AtomicU32::new(0);
+    dir.join(format!(".klasor-part-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)))
+}
+fn set_times(p: &Path, m: &Metadata) {
+    let t = |s: i64, n: i64| libc::timespec { tv_sec: s, tv_nsec: n };
+    if let Ok(c) = cstr(p) {
+        let ts = [t(m.atime(), m.atime_nsec()), t(m.mtime(), m.mtime_nsec())];
+        // SAFETY: valid string and a two-element array, as utimensat requires.
+        unsafe { libc::utimensat(libc::AT_FDCWD, c.as_ptr(), ts.as_ptr(), libc::AT_SYMLINK_NOFOLLOW) };
+    }
+}
+fn copy_inner(from: &Path, to: &Path, job: &Job, sync: bool) -> Res<()> {
+    job.check()?;
+    let m = from.symlink_metadata()?;
+    let t = m.file_type();
+    if t.is_symlink() {
+        std::os::unix::fs::symlink(fs::read_link(from)?, to)?;
+    } else if t.is_dir() {
+        // private and writable while it is being filled
+        fs::DirBuilder::new().mode(0o700).create(to)?;
+        for e in fs::read_dir(from)? {
+            let e = e?;
+            copy_inner(&e.path(), &to.join(e.file_name()), job, sync)?;
+        }
+        // a drive without permissions (FAT) says no; the files are what matters
+        let _ = fs::set_permissions(to, fs::Permissions::from_mode(m.mode() & 0o777));
+    } else if t.is_file() {
+        let a = File::open(from)?;
+        let b = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(to)?;
+        const CHUNK: u64 = 16 << 20;
+        loop {
+            job.check()?;
+            let n = io::copy(&mut io::Read::take(&a, CHUNK), &mut &b)?;
+            (job.bytes)(n);
+            if n == 0 {
+                break;
+            }
+        }
+        if b.metadata()?.len() < m.len() && a.metadata()?.len() == m.len() {
+            return Err(io::Error::from(ErrorKind::UnexpectedEof).into());
+        }
+        let _ = b.set_permissions(fs::Permissions::from_mode(m.mode() & 0o777));
+        if sync {
+            b.sync_all()?;
+        }
+    } else {
+        return Err(Fault::Special);
+    }
+    set_times(to, &m);
+    Ok(())
+}
+fn encode(p: &Path) -> String {
+    p.as_os_str().as_bytes().iter().map(|&b| if b.is_ascii_alphanumeric() || b"/-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+fn decode(s: &str) -> PathBuf {
+    let b = s.as_bytes();
+    let (mut o, mut i) = (vec![], 0);
+    while i < b.len() {
+        match (b[i], s.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok())) {
+            (b'%', Some(x)) => {
+                o.push(x);
+                i += 3;
+            }
+            (c, _) => {
+                o.push(c);
+                i += 1;
+            }
+        }
+    }
+    OsString::from_vec(o).into()
+}
+fn uid() -> u32 {
+    // SAFETY: getuid has no preconditions and cannot fail.
+    unsafe { libc::getuid() }
+}
+fn make_trash(t: &Path) -> io::Result<()> {
+    for d in ["files", "info"] {
+        fs::DirBuilder::new().recursive(true).mode(0o700).create(t.join(d))?;
+    }
+    Ok(())
+}
+
+/// Whole trees that belong to the system.
+const SYSTEM: &[&str] = &["/bin", "/boot", "/dev", "/etc", "/lib", "/lib32", "/lib64", "/libx32", "/proc", "/root", "/sbin", "/sys", "/usr", "/snap", "/var/lib", "/var/log"];
+
+impl Ops {
+    pub fn new(home: PathBuf, trash: PathBuf, standard: Vec<PathBuf>) -> Ops {
+        Ops { home, trash, standard, system: SYSTEM }
+    }
+    pub fn user() -> Ops {
+        let std = ["desktop", "documents", "downloads", "pictures", "music", "videos"].iter().filter_map(|p| crate::system::special(p)).collect();
+        Ops::new(glib::home_dir(), glib::user_data_dir().join("Trash"), std)
+    }
+
+    /// How dangerous it is to rename, move or delete `p`. Only looks at the path.
+    pub fn risk(&self, p: &Path) -> Risk {
+        let p = real(p);
+        let depth = p.components().count();
+        if depth <= 2 || self.home.starts_with(&p) || self.trash.starts_with(&p) {
+            // "/", anything directly in it, the home folder and what holds it
+            return Risk::Never;
+        }
+        if !p.starts_with(&self.home) && self.system.iter().any(|s| p.starts_with(s)) {
+            return Risk::Never;
+        }
+        // a connected drive itself: /media/user/DISK, /run/media/user/DISK
+        let mount = |base: &str, n: usize| p.starts_with(base) && depth <= n;
+        if mount("/media", 4) || mount("/run", 5) || mount("/mnt", 3) {
+            return Risk::Never;
+        }
+        if self.standard.contains(&p) {
+            return Risk::Careful;
+        }
+        if let Ok(r) = p.strip_prefix(&self.home) {
+            let parts: Vec<_> = r.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+            let deep = match parts[0].as_str() {
+                // keys and passwords, at any depth
+                ".ssh" | ".gnupg" | ".pki" | ".password-store" => true,
+                // settings and data of programs: the folder of each one too
+                ".config" => parts.len() <= 2,
+                ".local" => parts.len() <= 4 && !p.starts_with(&self.trash),
+                s => s.starts_with('.') && parts.len() == 1 && p.is_dir(),
+            };
+            // a synced folder: what goes here goes from the cloud too
+            const SYNCED: &[&str] = &["kdrive", "dropbox", "onedrive", "google drive", "nextcloud", "owncloud", "pcloud", "proton drive", "mega", "megasync", "syncthing"];
+            let n = parts[0].to_lowercase();
+            if deep || parts.len() == 1 && SYNCED.iter().any(|s| n == *s || n.starts_with(&format!("{s} "))) {
+                return Risk::Careful;
+            }
+        }
+        Risk::Normal
+    }
+    fn allow(&self, p: &Path) -> Res<()> {
+        if self.risk(p) == Risk::Never { Err(Fault::Protected) } else { Ok(()) }
+    }
+    fn allow_into(&self, dir: &Path) -> Res<()> {
+        // the home folder may be filled, though not removed
+        self.allow(&dir.join("x"))
+    }
+    /// The one place that removes for good. Links are removed, not followed.
+    fn wipe(&self, p: &Path) -> Res<()> {
+        self.allow(p)?;
+        if p.symlink_metadata()?.is_dir() { fs::remove_dir_all(p)? } else { fs::remove_file(p)? }
+        Ok(())
+    }
+
+    pub fn new_folder(&self, dir: &Path, name: &str) -> Res<Step> {
+        self.allow_into(dir)?;
+        Ok(Step::Made { path: placed(dir, OsStr::new(name), true, |p| fs::create_dir(p))? })
+    }
+    pub fn rename(&self, p: &Path, name: &str) -> Res<Step> {
+        self.allow(p)?;
+        if !valid_name(name) {
+            return Err(io::Error::from(ErrorKind::InvalidInput).into());
+        }
+        let to = p.with_file_name(name);
+        match rename_new(p, &to) {
+            // on drives that ignore case, "a" and "A" are the same file
+            Err(e) if e.kind() == ErrorKind::AlreadyExists && p != to && only_case(p, &to) => fs::rename(p, &to)?,
+            r => r?,
+        }
+        Ok(Step::Moved { from: p.into(), to })
+    }
+    fn guard(&self, from: &Path, dir: &Path) -> Res<()> {
+        self.allow_into(dir)?;
+        let full = |p: &Path| p.canonicalize().unwrap_or(p.into());
+        if !from.symlink_metadata()?.is_symlink() && full(dir).starts_with(full(from)) {
+            return Err(Fault::Inside);
+        }
+        Ok(())
+    }
+    /// Copies under a temporary name; leaves nothing behind on failure.
+    fn copy_temp(&self, from: &Path, dir: &Path, job: &Job, sync: bool) -> Res<PathBuf> {
+        let tmp = temp_name(dir);
+        copy_inner(from, &tmp, job, sync).inspect_err(|_| self.drop_temp(&tmp))?;
+        Ok(tmp)
+    }
+    fn drop_temp(&self, tmp: &Path) {
+        if tmp.file_name().is_some_and(|n| n.as_bytes().starts_with(b".klasor-part-")) && exists(tmp) {
+            let _ = self.wipe(tmp);
+        }
+    }
+    pub fn copy(&self, from: &Path, dir: &Path, job: &Job) -> Res<Step> {
+        self.guard(from, dir)?;
+        let is_dir = from.symlink_metadata()?.is_dir();
+        let tmp = self.copy_temp(from, dir, job, false)?;
+        let path = placed(dir, file_name(from)?, is_dir, |p| rename_new(&tmp, p)).inspect_err(|_| self.drop_temp(&tmp))?;
+        Ok(Step::Made { path })
+    }
+    pub fn move_to(&self, from: &Path, dir: &Path, job: &Job) -> Res<Step> {
+        self.move_as(from, dir, file_name(from)?, job)
+    }
+    fn move_as(&self, from: &Path, dir: &Path, name: &OsStr, job: &Job) -> Res<Step> {
+        self.allow(from)?;
+        self.guard(from, dir)?;
+        let is_dir = from.symlink_metadata()?.is_dir();
+        match placed(dir, name, is_dir, |p| rename_new(from, p)) {
+            Ok(to) => return Ok(Step::Moved { from: from.into(), to }),
+            Err(e) if e.raw_os_error() == Some(libc::EXDEV) => {}
+            Err(e) => return Err(e.into()),
+        }
+        // another drive: copy, make sure, then remove the original
+        let tmp = self.copy_temp(from, dir, job, true)?;
+        let never = AtomicBool::new(false);
+        if weigh(from, &never) != weigh(&tmp, &never) || census(from) != census(&tmp) {
+            self.drop_temp(&tmp);
+            return Err(io::Error::other("the files changed while they were being moved").into());
+        }
+        let to = placed(dir, name, is_dir, |p| rename_new(&tmp, p)).inspect_err(|_| self.drop_temp(&tmp))?;
+        // if this fails both exist, which is safe, and the error says so
+        self.wipe(from)?;
+        Ok(Step::Moved { from: from.into(), to })
+    }
+    /// Deletes for good.
+    pub fn delete(&self, p: &Path) -> Res<()> {
+        let info = self.info_of(p);
+        self.wipe(p)?;
+        // in the trash, the note about the file goes too
+        if let Some(i) = info {
+            let _ = fs::remove_file(i);
+        }
+        Ok(())
+    }
+
+    // ---- trash, following the freedesktop.org specification ----
+
+    fn info_of(&self, file: &Path) -> Option<PathBuf> {
+        let files = file.parent()?;
+        let root = files.parent()?;
+        let ours = root == self.trash || root.file_name()?.to_str()?.starts_with(".Trash-") || root.parent()?.file_name()? == ".Trash";
+        if files.file_name()? != "files" || !ours {
+            return None;
+        }
+        let mut n = file.file_name()?.to_os_string();
+        n.push(".trashinfo");
+        Some(root.join("info").join(n))
+    }
+    /// Is this folder the contents of a trash can?
+    pub fn is_trash(&self, dir: &Path) -> bool {
+        self.info_of(&dir.join("x")).is_some()
+    }
+    /// The trash for a file, and the top folder that its notes are relative to.
+    fn trash_for(&self, p: &Path) -> Res<(PathBuf, Option<PathBuf>)> {
+        let dir = p.parent().ok_or(Fault::Protected)?;
+        let dev = dir.metadata()?.dev();
+        make_trash(&self.trash)?;
+        if device(&self.trash) == Some(dev) {
+            return Ok((self.trash.clone(), None));
+        }
+        let mut top = dir.canonicalize()?;
+        if top.components().any(|c| c.as_os_str() == "gvfs") {
+            return Err(Fault::NoTrash);
+        }
+        while let Some(up) = top.parent().filter(|u| device(u) == Some(dev)) {
+            top = up.into();
+        }
+        // the shared .Trash counts only with the sticky bit, as the spec asks
+        let shared = top.join(".Trash");
+        if shared.symlink_metadata().is_ok_and(|m| m.is_dir() && m.mode() & 0o1000 != 0) {
+            let t = shared.join(uid().to_string());
+            if make_trash(&t).is_ok() {
+                return Ok((t, Some(top)));
+            }
+        }
+        let t = top.join(format!(".Trash-{}", uid()));
+        if t.symlink_metadata().is_ok_and(|m| m.is_symlink()) || make_trash(&t).is_err() {
+            return Err(Fault::NoTrash);
+        }
+        Ok((t, Some(top)))
+    }
+    pub fn trash(&self, p: &Path) -> Res<Step> {
+        self.allow(p)?;
+        p.symlink_metadata()?;
+        let (t, top) = self.trash_for(p)?;
+        let full = real(p);
+        let shown = top.as_ref().and_then(|t| full.strip_prefix(t).ok()).unwrap_or(&full);
+        let when = glib::DateTime::now_local().and_then(|d| d.format("%Y-%m-%dT%H:%M:%S")).map(|s| s.to_string()).unwrap_or_default();
+        let note = format!("[Trash Info]\nPath={}\nDeletionDate={when}\n", encode(shown));
+        for n in 1..100_000u32 {
+            let mut name = OsString::from(if n == 1 { String::new() } else { format!("{n}.") });
+            name.push(file_name(p)?);
+            let mut i = name.clone();
+            i.push(".trashinfo");
+            let (info, file) = (t.join("info").join(i), t.join("files").join(name));
+            // the note comes first and claims the name
+            match fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&info) {
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e.into()),
+                Ok(mut f) => io::Write::write_all(&mut f, note.as_bytes())?,
+            }
+            let Err(e) = rename_new(p, &file) else { return Ok(Step::Trashed { from: full, file }) };
+            let _ = fs::remove_file(&info);
+            match e.kind() {
+                ErrorKind::AlreadyExists => continue,
+                ErrorKind::CrossesDevices => return Err(Fault::NoTrash),
+                _ => return Err(e.into()),
+            }
+        }
+        Err(Fault::NoTrash)
+    }
+    /// Where a file in the trash came from, and when it was deleted.
+    pub fn origin(&self, file: &Path) -> Option<(PathBuf, String)> {
+        let info = self.info_of(file)?;
+        let s = fs::read_to_string(&info).ok()?;
+        let get = |k: &str| s.lines().find_map(|l| l.strip_prefix(k)?.strip_prefix('='));
+        let mut p = decode(get("Path")?);
+        if !p.is_absolute() {
+            let t = info.parent()?.parent()?.parent()?;
+            p = if t.file_name().is_some_and(|n| n == ".Trash") { t.parent()? } else { t }.join(p);
+        }
+        Some((p, get("DeletionDate").unwrap_or("").into()))
+    }
+    pub fn restore(&self, file: &Path, job: &Job) -> Res<Step> {
+        let (to, _) = self.origin(file).ok_or(io::Error::from(ErrorKind::NotFound))?;
+        let info = self.info_of(file);
+        let dir = to.parent().ok_or(Fault::Protected)?;
+        fs::create_dir_all(dir)?;
+        let s = self.move_as(file, dir, file_name(&to)?, job)?;
+        if let Some(i) = info {
+            let _ = fs::remove_file(i);
+        }
+        Ok(s)
+    }
+
+    /// Takes back steps, last first. Returns what takes the undo back in
+    /// turn, and what could not be undone.
+    pub fn undo(&self, steps: &[Step], job: &Job) -> (Vec<Step>, Vec<(PathBuf, Fault)>) {
+        let (mut done, mut bad) = (vec![], vec![]);
+        for s in steps.iter().rev() {
+            let (at, r) = match s {
+                Step::Moved { from, to } => (to, self.back(to, from, job)),
+                // possibly changed since it was made, so it is not destroyed
+                Step::Made { path } => (path, self.trash(path)),
+                Step::Trashed { from, file } => (from, self.restore(file, job).map(|s| match s {
+                    Step::Moved { to, .. } => Step::Made { path: to },
+                    s => s,
+                })),
+            };
+            match r {
+                Ok(s) => done.push(s),
+                Err(e) => bad.push((at.clone(), e)),
+            }
+        }
+        (done, bad)
+    }
+    fn back(&self, now: &Path, was: &Path, job: &Job) -> Res<Step> {
+        let dir = was.parent().ok_or(Fault::Protected)?;
+        fs::create_dir_all(dir)?;
+        self.move_as(now, dir, file_name(was)?, job)
+    }
+}
+/// Do the two names differ only in case and belong to one file?
+fn only_case(a: &Path, b: &Path) -> bool {
+    a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+        && matches!((a.symlink_metadata(), b.symlink_metadata()), (Ok(x), Ok(y)) if x.ino() == y.ino() && x.dev() == y.dev() && x.nlink() == 1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    /// Each test works in a temporary folder of its own, which holds its
+    /// home and its trash too. Real folders are only ever asked about.
+    struct T {
+        dir: tempfile::TempDir,
+        o: Ops,
+    }
+    impl T {
+        fn new() -> T {
+            let dir = tempfile::tempdir().unwrap();
+            let h = dir.path().canonicalize().unwrap().join("home");
+            fs::create_dir(&h).unwrap();
+            fs::create_dir(dir.path().join("w")).unwrap();
+            T { o: Ops::new(h.clone(), h.join(".local/share/Trash"), vec![h.join("Documents")]), dir }
+        }
+        fn w(&self) -> PathBuf {
+            self.dir.path().canonicalize().unwrap().join("w")
+        }
+        fn p(&self, s: &str) -> PathBuf {
+            self.w().join(s)
+        }
+        fn put(&self, s: &str, body: &str) -> PathBuf {
+            let p = self.p(s);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(&p, body).unwrap();
+            p
+        }
+        fn dir(&self, s: &str) -> PathBuf {
+            fs::create_dir_all(self.p(s)).unwrap();
+            self.p(s)
+        }
+        fn notes(&self) -> usize {
+            fs::read_dir(self.o.trash.join("info")).map_or(0, |d| d.count())
+        }
+    }
+    /// Everything below a folder: names, contents, links, modes and times.
+    fn all(p: &Path) -> BTreeMap<PathBuf, String> {
+        fn go(p: &Path, b: &Path, o: &mut BTreeMap<PathBuf, String>) {
+            for e in fs::read_dir(p).unwrap().flatten() {
+                let (x, m) = (e.path(), e.path().symlink_metadata().unwrap());
+                let k = x.strip_prefix(b).unwrap().to_path_buf();
+                if m.is_symlink() {
+                    o.insert(k, format!("-> {}", fs::read_link(&x).unwrap().display()));
+                } else if m.is_dir() {
+                    o.insert(k, format!("dir {:o}", m.mode() & 0o777));
+                    go(&x, b, o);
+                } else {
+                    o.insert(k, format!("{:o} {} {}", m.mode() & 0o777, m.mtime(), fs::read_to_string(&x).unwrap()));
+                }
+            }
+        }
+        let mut o = BTreeMap::new();
+        go(p, p, &mut o);
+        o
+    }
+    static NO: AtomicBool = AtomicBool::new(false);
+    fn go() -> Job<'static> {
+        Job { stop: &NO, bytes: &|_| {} }
+    }
+    fn at(s: &Step) -> &Path {
+        match s {
+            Step::Made { path } => path,
+            Step::Moved { to, .. } => to,
+            Step::Trashed { file, .. } => file,
+        }
+    }
+    fn name(s: &Step) -> &str {
+        at(s).file_name().unwrap().to_str().unwrap()
+    }
+    fn sample(t: &T) -> PathBuf {
+        t.put("src/תיקייה/פרק 1.docx", "one");
+        let x = t.put("src/תיקייה/עמוק/run.sh", "two");
+        fs::set_permissions(&x, fs::Permissions::from_mode(0o750)).unwrap();
+        std::os::unix::fs::symlink("פרק 1.docx", t.p("src/תיקייה/link")).unwrap();
+        std::os::unix::fs::symlink("/nowhere", t.p("src/תיקייה/broken")).unwrap();
+        t.p("src/תיקייה")
+    }
+
+    /// Asks only; nothing here can change a file.
+    #[test]
+    fn what_is_protected() {
+        let h = Path::new("/home/idan");
+        let o = Ops::new(h.into(), h.join(".local/share/Trash"), vec![h.join("Documents"), h.join("Pictures")]);
+        let is = |p: &str| o.risk(Path::new(p));
+        for p in ["/", "/home", "/home/idan", "/usr", "/usr/bin/ls", "/etc/passwd", "/boot/x", "/var", "/var/lib/dpkg", "/opt", "/tmp", "/media", "/media/idan/USB", "/run/media/idan/USB", "/mnt/disk", "/home/idan/.local", "/home/idan/.local/share", "/home/idan/.local/share/Trash"] {
+            assert_eq!(is(p), Risk::Never, "{p}");
+        }
+        for p in ["Documents", "Pictures", ".ssh/id_ed25519", ".gnupg", ".config", ".config/klasor", ".local/bin", ".local/share/fonts", "kDrive", "Dropbox (old)", "OneDrive"] {
+            assert_eq!(is(&format!("/home/idan/{p}")), Risk::Careful, "{p}");
+        }
+        for p in ["/home/idan/notes.txt", "/home/idan/Documents/a", "/home/idan/kDrive/תרגומים", "/home/idan/.config/app/settings.json", "/home/idan/.local/share/Trash/files/a", "/media/idan/USB/a", "/opt/mine/a", "/home/idan/megaphone.mp3"] {
+            assert_eq!(is(p), Risk::Normal, "{p}");
+        }
+    }
+    #[test]
+    fn protection_sees_through_links_and_dots() {
+        let t = T::new();
+        std::os::unix::fs::symlink(t.dir.path(), t.p("way")).unwrap();
+        assert_eq!(t.o.risk(&t.p("way/home")), Risk::Never);
+        fs::create_dir(t.o.home.join("Documents")).unwrap();
+        assert_eq!(t.o.risk(&t.p("way/home/Documents")), Risk::Careful);
+        assert_eq!(t.o.risk(&t.p("../home")), Risk::Never);
+        // the link itself is an ordinary thing
+        assert_eq!(t.o.risk(&t.p("way")), Risk::Normal);
+    }
+    #[test]
+    fn copy_is_exact_and_never_overwrites() {
+        let t = T::new();
+        let src = sample(&t);
+        let d = t.dir("dst");
+        let a = t.o.copy(&src, &d, &go()).unwrap();
+        assert_eq!(all(&src), all(at(&a)));
+        assert_eq!(name(&t.o.copy(&src, &d, &go()).unwrap()), "תיקייה (2)");
+        let f = t.put("dst/a.tar.gz", "old");
+        assert_eq!(name(&t.o.copy(&t.put("src/a.tar.gz", "new"), &d, &go()).unwrap()), "a (2).tar.gz");
+        assert_eq!(fs::read_to_string(f).unwrap(), "old");
+        // into its own folder: a second copy
+        assert_eq!(name(&t.o.copy(&t.p("src/a.tar.gz"), &t.p("src"), &go()).unwrap()), "a (2).tar.gz");
+        assert!(!all(&t.w()).keys().any(|k| k.to_string_lossy().contains("klasor-part")));
+    }
+    #[test]
+    fn a_folder_never_goes_into_itself() {
+        let t = T::new();
+        let src = sample(&t);
+        std::os::unix::fs::symlink(src.join("עמוק"), t.p("way")).unwrap();
+        let before = all(&t.w());
+        for d in [src.clone(), src.join("עמוק"), t.p("way")] {
+            assert!(matches!(t.o.copy(&src, &d, &go()), Err(Fault::Inside)));
+            assert!(matches!(t.o.move_to(&src, &d, &go()), Err(Fault::Inside)));
+        }
+        assert_eq!(before, all(&t.w()));
+    }
+    #[test]
+    fn stopping_leaves_no_trace() {
+        let t = T::new();
+        let (src, d) = (sample(&t), t.dir("dst"));
+        let stop = AtomicBool::new(false);
+        let r = t.o.copy(&src, &d, &Job { stop: &stop, bytes: &|_| stop.store(true, Ordering::Relaxed) });
+        assert!(matches!(r, Err(Fault::Stopped)));
+        assert!(all(&d).is_empty());
+    }
+    #[test]
+    fn move_and_undo() {
+        let t = T::new();
+        let src = sample(&t);
+        let before = all(&t.p("src"));
+        t.put("dst/תיקייה/x", "mine");
+        let m = t.o.move_to(&src, &t.p("dst"), &go()).unwrap();
+        assert!(!exists(&src));
+        assert_eq!(name(&m), "תיקייה (2)");
+        let (redo, bad) = t.o.undo(&[m], &go());
+        assert!(bad.is_empty());
+        assert_eq!(before, all(&t.p("src")));
+        assert_eq!(fs::read_to_string(t.p("dst/תיקייה/x")).unwrap(), "mine");
+        t.o.undo(&redo, &go());
+        assert!(!exists(&src));
+    }
+    #[test]
+    fn move_between_drives() {
+        // /dev/shm is usually another file system than the temporary folder
+        let Ok(far) = tempfile::tempdir_in("/dev/shm") else { return };
+        let mut t = T::new();
+        if device(far.path()) == device(&t.w()) {
+            return;
+        }
+        assert_eq!(t.o.risk(&far.path().join("x")), Risk::Never);
+        // stands in for a USB drive: only the "/dev" rule is lifted
+        t.o.system = &[];
+        let src = sample(&t);
+        let before = all(&src);
+        let m = t.o.move_to(&src, far.path(), &go()).unwrap();
+        assert!(!exists(&src));
+        assert_eq!(before, all(at(&m)));
+        assert!(t.o.undo(&[m], &go()).1.is_empty());
+        assert_eq!(before, all(&src));
+        assert!(all(far.path()).is_empty());
+        // something that cannot be copied keeps the original whole
+        let pipe = cstr(&src.join("pipe")).unwrap();
+        // SAFETY: a valid path inside this test's folder.
+        assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+        assert!(matches!(t.o.move_to(&src, far.path(), &go()), Err(Fault::Special)));
+        fs::remove_file(src.join("pipe")).unwrap();
+        assert_eq!(before, all(&src));
+        assert!(all(far.path()).is_empty());
+    }
+    #[test]
+    fn trash_restore_and_undo() {
+        let t = T::new();
+        let src = sample(&t);
+        let before = all(&src);
+        let s = t.o.trash(&src).unwrap();
+        assert!(!exists(&src) && t.o.is_trash(at(&s).parent().unwrap()));
+        assert_eq!(t.o.origin(at(&s)).unwrap().0, src);
+        // a second one of the same name lives beside it
+        sample(&t);
+        let s2 = t.o.trash(&src).unwrap();
+        assert_ne!(at(&s), at(&s2));
+        assert_eq!(t.notes(), 2);
+        let (redo, bad) = t.o.undo(&[s2], &go());
+        assert!(bad.is_empty());
+        assert_eq!(before.len(), all(&src).len());
+        // the place is taken: comes back beside it, nothing lost
+        assert_eq!(name(&t.o.restore(at(&s), &go()).unwrap()), "תיקייה (2)");
+        assert_eq!(t.notes(), 0);
+        // and undoing the undo trashes it again
+        t.o.undo(&redo, &go());
+        assert!(!exists(&src));
+        // its folder is gone meanwhile: made again
+        fs::remove_dir_all(t.p("src")).unwrap();
+        let f = fs::read_dir(t.o.trash.join("files")).unwrap().next().unwrap().unwrap().path();
+        t.o.restore(&f, &go()).unwrap();
+        assert!(exists(&src));
+    }
+    #[test]
+    fn undo_of_a_copy_keeps_later_work() {
+        let t = T::new();
+        let c = t.o.copy(&t.put("a.txt", "x"), &t.dir("d"), &go()).unwrap();
+        fs::write(at(&c), "edited since").unwrap();
+        let (redo, _) = t.o.undo(std::slice::from_ref(&c), &go());
+        assert!(!exists(at(&c)));
+        t.o.undo(&redo, &go());
+        assert_eq!(fs::read_to_string(at(&c)).unwrap(), "edited since");
+    }
+    #[test]
+    fn rename_and_new_folder() {
+        let t = T::new();
+        let a = t.put("a.txt", "a");
+        t.put("b.txt", "b");
+        assert!(matches!(t.o.rename(&a, "b.txt"), Err(Fault::Io(e)) if e.kind() == ErrorKind::AlreadyExists));
+        for n in ["", ".", "..", "x/y", &"x".repeat(256)] {
+            assert!(t.o.rename(&a, n).is_err(), "{n}");
+        }
+        let s = t.o.rename(&a, "פתקים – חדש.txt").unwrap();
+        assert_eq!(fs::read_to_string(at(&s)).unwrap(), "a");
+        t.o.undo(&[s], &go());
+        assert!(exists(&a));
+        let n = t.o.new_folder(&t.w(), "New folder").unwrap();
+        let m = t.o.new_folder(&t.w(), "New folder").unwrap();
+        assert_eq!(name(&m), "New folder (2)");
+        assert!(t.o.undo(&[n, m], &go()).1.is_empty());
+    }
+    #[test]
+    fn deleting_a_link_keeps_its_target() {
+        let t = T::new();
+        let f = t.put("real/keep.txt", "k");
+        std::os::unix::fs::symlink(t.p("real"), t.p("link")).unwrap();
+        t.o.delete(&t.p("link")).unwrap();
+        assert!(exists(&f) && !exists(&t.p("link")));
+        let s = t.o.trash(&f).unwrap();
+        t.o.delete(at(&s)).unwrap();
+        assert_eq!(t.notes(), 0);
+    }
+    #[test]
+    fn free_names() {
+        let t = T::new();
+        t.put("a (2).txt", "");
+        assert_eq!(free_name(&t.w(), OsStr::new("a (2).txt"), false), t.p("a (3).txt"));
+        let long = format!("{}.txt", "ש".repeat(125));
+        t.put(&long, "");
+        let n = free_name(&t.w(), OsStr::new(&long), false);
+        assert!(n.file_name().unwrap().len() <= 255 && n.to_str().unwrap().ends_with(" (2).txt"));
+        assert_eq!(decode(&encode(Path::new("/א %41/b"))), Path::new("/א %41/b"));
+    }
+}

@@ -14,10 +14,12 @@ pub struct View {
     pub zoom: i32,
     pub sort: String,
     pub desc: bool,
+    /// Headings in the list: "none", "day" or "type".
+    pub group: String,
 }
 impl Default for View {
     fn default() -> Self {
-        View { view: "details".into(), zoom: 64, sort: "name".into(), desc: false }
+        View { view: "details".into(), zoom: 64, sort: "name".into(), desc: false, group: "none".into() }
     }
 }
 
@@ -67,6 +69,8 @@ pub struct Config {
     pub date: String,
     pub icons: String,
     pub click: String,
+    pub slow_rename: bool,
+    pub ask_trash: bool,
     pub terminal: String,
     pub info: bool,
     pub default_view: String,
@@ -95,6 +99,8 @@ impl Default for Config {
             date: "dmy".into(),
             icons: "label".into(),
             click: "double".into(),
+            slow_rename: true,
+            ask_trash: false,
             terminal: "auto".into(),
             info: true,
             default_view: "details".into(),
@@ -109,7 +115,7 @@ impl Default for Config {
             menu: BTreeMap::new(),
             views: BTreeMap::new(),
             side: default_side(),
-            size: (1180, 760),
+            size: (1240, 780),
             maximized: false,
         }
     }

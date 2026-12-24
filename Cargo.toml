@@ -1,6 +1,6 @@
 [package]
 name = "klasor"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2021"
 license = "MIT"
 description = "A clear, fast and familiar file manager for Linux"
@@ -16,6 +16,7 @@ gtk = { version = "0.9", package = "gtk4", features = ["v4_14"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 async-channel = "2"
+libc = "0.2"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 lofty = "0.22"
 lopdf = { version = "0.36", default-features = false }
@@ -35,8 +36,8 @@ priority = "optional"
 depends = "$auto"
 extended-description = """\
 Klasor is a file manager with tabs, a sidebar you arrange yourself, clear file \
-icons and a light touch. This early version shows and opens files; it cannot \
-change, move or delete them."""
+icons and undo for everything. It never overwrites a file and protects system \
+folders."""
 assets = [
   ["target/release/klasor", "usr/bin/", "755"],
   ["data/io.github.idanbarir.Klasor.desktop", "usr/share/applications/", "644"],

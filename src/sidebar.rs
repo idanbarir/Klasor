@@ -8,6 +8,7 @@ use crate::icons::{self, Glyph};
 use crate::system;
 use crate::ui::*;
 use crate::window::Win;
+use crate::work;
 use gtk::prelude::*;
 use gtk::{gdk, glib};
 use std::cell::{Cell, RefCell};
@@ -235,6 +236,8 @@ pub fn accept_drops(w: &Rc<Win>) {
     t.set_types(&[gdk::FileList::static_type(), String::static_type()]);
     t.set_preload(true);
     let slot: Rc<Cell<Option<usize>>> = Rc::default();
+    // the folder under the pointer, when files would go into it
+    let into: Rc<RefCell<Option<PathBuf>>> = Rc::default();
     let speed: Rc<Cell<f64>> = Rc::default();
     let marked: Rc<RefCell<Option<gtk::Widget>>> = Rc::default();
     let unmark = {
@@ -243,6 +246,7 @@ pub fn accept_drops(w: &Rc<Win>) {
             if let Some(w) = m.take() {
                 w.remove_css_class("ins");
                 w.remove_css_class("insa");
+                w.remove_css_class("over");
             }
         }
     };
@@ -255,7 +259,7 @@ pub fn accept_drops(w: &Rc<Win>) {
         }
         glib::ControlFlow::Continue
     });
-    let (sc, b, sl, sp, un, mk) = (ui.side_scroll.clone(), ui.side.clone(), slot.clone(), speed.clone(), unmark.clone(), marked.clone());
+    let (sc, b, sl, sp, un, mk, inn) = (ui.side_scroll.clone(), ui.side.clone(), slot.clone(), speed.clone(), unmark.clone(), marked.clone(), into.clone());
     t.connect_motion(move |t, _, y| {
         let h = sc.height() as f64;
         sp.set(if y < 45. { -7. } else if y > h - 45. { 7. } else { 0. });
@@ -268,6 +272,38 @@ pub fn accept_drops(w: &Rc<Win>) {
         }
         let kids: Vec<gtk::Widget> = std::iter::successors(b.first_child(), |c| c.next_sibling()).collect();
         let span = |c: &gtk::Widget| c.compute_bounds(&sc).map_or((0., 0.), |r| (r.y() as f64, (r.y() + r.height()) as f64));
+        inn.take();
+        if from.is_none() {
+            let src = work::dragged(t);
+            let pins = !src.is_empty() && src.iter().all(|p| p.is_dir());
+            let hit = kids.iter().enumerate().find_map(|(i, c)| {
+                // connected drives sit together in one line of the list
+                let inner: Vec<gtk::Widget> = if side.get(i)?.id.as_deref() == Some("mounts") { std::iter::successors(c.first_child(), |c| c.next_sibling()).collect() } else { vec![c.clone()] };
+                let mounts = if inner.len() == 1 && inner[0] == *c { vec![] } else { system::mounts() };
+                inner.into_iter().enumerate().find_map(|(n, c)| {
+                    let (a, z) = span(&c);
+                    let f = (y - a) / (z - a).max(1.);
+                    let edge = if pins { 0.28 } else { 0. };
+                    let p = if mounts.is_empty() { system::side_path(&side[i]) } else { mounts.get(n).map(|m| m.path.clone()) };
+                    (f >= edge && f < 1. - edge).then_some((c, p?))
+                })
+            });
+            if let Some((c, p)) = hit {
+                sl.set(None);
+                if !work::fits(&src, &p) {
+                    return gdk::DragAction::empty();
+                }
+                c.add_css_class("over");
+                mk.replace(Some(c));
+                let copy = work::drop_copies(t, &src, &p);
+                inn.replace(Some(p));
+                return if copy { gdk::DragAction::COPY } else { gdk::DragAction::MOVE };
+            }
+            if !pins {
+                sl.set(None);
+                return gdk::DragAction::empty();
+            }
+        }
         let at = match from.filter(|k| side.get(*k).is_some_and(|s| s.heading.is_some())) {
             // a whole list goes before or after another list, never inside it
             Some(_) => {
@@ -299,9 +335,16 @@ pub fn accept_drops(w: &Rc<Win>) {
         sp.set(0.);
     });
     let win = w.clone();
-    t.connect_drop(move |_, v, _, _| {
+    t.connect_drop(move |t, v, _, _| {
         unmark();
         speed.set(0.);
+        if let (Some(p), Ok(l)) = (into.take(), v.get::<gdk::FileList>()) {
+            let src: Vec<PathBuf> = l.files().into_iter().filter_map(|f| f.path()).collect();
+            let copy = work::drop_copies(t, &src, &p);
+            let win = win.clone();
+            glib::idle_add_local_once(move || work::transfer(&win, src, p, copy));
+            return true;
+        }
         let Some(at) = slot.take() else { return false };
         if let Ok(s) = v.get::<String>() {
             let Some(k) = s.strip_prefix("klasor-side:").and_then(|k| k.parse::<usize>().ok()) else { return false };

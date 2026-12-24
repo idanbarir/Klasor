@@ -8,6 +8,7 @@ mod format;
 mod i18n;
 mod icons;
 mod keys;
+mod ops;
 mod pool;
 mod sidebar;
 mod system;
@@ -16,6 +17,7 @@ mod theme;
 mod thumbs;
 mod ui;
 mod window;
+mod work;
 
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
@@ -59,13 +61,13 @@ fn show(app: &gtk::Application, p: Vec<PathBuf>) {
 
 #[cfg(test)]
 mod tests {
-    /// 0.1 only looks. Nothing outside config.rs may write, move or delete.
+    /// Only ops.rs touches files, and only config.rs its own settings.
     #[test]
-    fn the_app_cannot_change_files() {
-        let bad = ["fs::write", "fs::remove", "fs::rename", "fs::copy", "fs::create", "File::create", "OpenOptions", "set_permissions", "set_len", ".delete(", ".trash(", "move_(", "copy_async", "make_directory", "replace_contents", "hard_link", "DragAction::MOVE | gdk::DragAction::COPY)"];
+    fn only_ops_changes_files() {
+        let bad = ["fs::write", "fs::remove", "fs::rename", "fs::copy", "fs::create", "File::create", "OpenOptions", "set_permissions", "set_len", "move_(", "copy_async", "make_directory", "replace_contents", "hard_link"];
         for f in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/src")).unwrap().flatten() {
             let n = f.file_name().into_string().unwrap();
-            if n == "config.rs" || n == "main.rs" || !n.ends_with(".rs") {
+            if n == "config.rs" || n == "ops.rs" || n == "main.rs" || !n.ends_with(".rs") {
                 continue;
             }
             let s = std::fs::read_to_string(f.path()).unwrap();

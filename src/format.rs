@@ -109,6 +109,23 @@ fn month(m: i32) -> glib::DateMonth {
     use glib::DateMonth::*;
     [January, February, March, April, May, June, July, August, September, October, November, December][(m - 1) as usize]
 }
+const DAYS: [[&str; 7]; 2] = [["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"], ["יום שני", "יום שלישי", "יום רביעי", "יום חמישי", "יום שישי", "שבת", "יום ראשון"]];
+const MONTHS: [[&str; 12]; 2] = [["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"], ["ינואר", "פברואר", "מרץ", "אפריל", "מאי", "יוני", "יולי", "אוגוסט", "ספטמבר", "אוקטובר", "נובמבר", "דצמבר"]];
+/// The heading a date falls under: today, yesterday, a day of the past week,
+/// or a month. The number puts the headings in order.
+pub fn day_group(secs: i64, now: i64) -> (i64, String) {
+    let at = |s| glib::DateTime::from_unix_local(s).ok();
+    let (Some(d), Some(n)) = (at(secs), at(now)) else { return (0, "?".into()) };
+    let day = |t: &glib::DateTime| glib::Date::from_dmy(t.day_of_month() as u8, month(t.month()), t.year() as u16).map_or(0, |d| d.julian() as i64);
+    let l = crate::i18n::rtl() as usize;
+    // a month sorts below every single day of the past week
+    match day(&n) - day(&d) {
+        0 => (day(&d) * 100, tr("today").into()),
+        1 => (day(&d) * 100, tr("yesterday").into()),
+        2..=6 => (day(&d) * 100, DAYS[l][(d.day_of_week() - 1) as usize].into()),
+        _ => (d.year() as i64 * 100 + d.month() as i64, format!("{} {}", MONTHS[l][(d.month() - 1) as usize], d.year())),
+    }
+}
 fn long(d: i32, m: i32, y: i32) -> String {
     const EN: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     const HE: [&str; 12] = ["ינואר", "פברואר", "מרץ", "אפריל", "מאי", "יוני", "יולי", "אוגוסט", "ספטמבר", "אוקטובר", "נובמבר", "דצמבר"];
@@ -161,6 +178,16 @@ mod tests {
         assert_eq!(name("a.txt", false, false), "a");
         assert_eq!(name("v1.2", true, false), "v1.2");
         assert!(name("evil\u{202e}gpj.exe", false, true).contains('\u{fffd}'));
+    }
+    #[test]
+    fn headings_by_day() {
+        let t = |d: i32, m: i32| glib::DateTime::from_local(2026, m, d, 12, 0, 0.).unwrap().to_unix();
+        let now = t(24, 12);
+        let g = |d, m| day_group(t(d, m), now);
+        assert_eq!((g(24, 12).1, g(23, 12).1, g(21, 12).1, g(3, 12).1, g(30, 11).1), ("Today".into(), "Yesterday".into(), "Monday".into(), "December 2026".into(), "November 2026".into()));
+        let order: Vec<i64> = [g(24, 12), g(23, 12), g(18, 12), g(17, 12), g(1, 12), g(30, 11), g(1, 1)].map(|x| x.0).into();
+        assert!(order.windows(2).all(|w| w[0] >= w[1]) && order[2] > order[3]);
+        assert_eq!(g(17, 12).0, g(1, 12).0);
     }
     #[test]
     fn sizes_and_groups() {

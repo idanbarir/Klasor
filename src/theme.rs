@@ -84,9 +84,9 @@ fn vars(p: &str, dark: bool) -> Vec<(&'static str, String)> {
     let (h, c, a, f) = strengths(p);
     let k = |l, c| hex(oklch(l, c, h));
     if dark {
-        vec![("chrome", k(0.24, c)), ("bar", k(0.29, c)), ("bg", k(0.205, c)), ("ink", k(0.94, c)), ("dim", k(0.75, c)), ("line", k(0.38, c)), ("hov", k(0.31, c)), ("sel", k(0.42, a * 0.6)), ("acc", k(0.8, a)), ("onacc", "#111111".into()), ("fold", k(0.73, f))]
+        vec![("chrome", k(0.24, c)), ("bar", k(0.29, c)), ("bg", k(0.205, c)), ("ink", k(0.94, c)), ("dim", k(0.75, c)), ("line", k(0.38, c)), ("hov", k(0.31, c)), ("sel", k(0.42, a * 0.6)), ("acc", k(0.8, a)), ("onacc", "#111111".into()), ("bad", "#ff9c8c".into()), ("fold", k(0.73, f))]
     } else {
-        vec![("chrome", k(0.89, c)), ("bar", k(0.955, c * 0.6)), ("bg", "#ffffff".into()), ("ink", k(0.25, c)), ("dim", k(0.47, c)), ("line", k(0.86, c)), ("hov", k(0.945, c)), ("sel", k(0.875, a * 0.4)), ("acc", k(0.45, a)), ("onacc", "#ffffff".into()), ("fold", k(0.68, f))]
+        vec![("chrome", k(0.89, c)), ("bar", k(0.955, c * 0.6)), ("bg", "#ffffff".into()), ("ink", k(0.25, c)), ("dim", k(0.47, c)), ("line", k(0.86, c)), ("hov", k(0.945, c)), ("sel", k(0.875, a * 0.4)), ("acc", k(0.45, a)), ("onacc", "#ffffff".into()), ("bad", "#a92a1c".into()), ("fold", k(0.68, f))]
     }
 }
 
@@ -126,7 +126,7 @@ mod tests {
             for d in [false, true] {
                 let v = vars(p, d);
                 let g = |k| lum(parse(&v.iter().find(|x| x.0 == k).unwrap().1));
-                for (a, b) in [("ink", "bg"), ("ink", "sel"), ("ink", "bar"), ("dim", "bg"), ("dim", "bar"), ("dim", "chrome"), ("acc", "bar"), ("onacc", "acc")] {
+                for (a, b) in [("ink", "bg"), ("ink", "sel"), ("ink", "bar"), ("dim", "bg"), ("dim", "bar"), ("dim", "chrome"), ("acc", "bar"), ("onacc", "acc"), ("bg", "bad")] {
                     let (x, y) = (g(a), g(b));
                     let r = (x.max(y) + 0.05) / (x.min(y) + 0.05);
                     assert!(r >= 4.5, "{p} dark={d}: {a} on {b} is {r:.2}");

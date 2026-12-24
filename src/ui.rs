@@ -84,6 +84,7 @@ pub type Act = Rc<dyn Fn()>;
 pub enum Row {
     Do { icon: &'static str, text: String, key: &'static str, on: bool, act: Act },
     Sep,
+    Head(String),
 }
 pub fn item(icon: &'static str, text: impl Into<String>, key: &'static str, act: impl Fn() + 'static) -> Row {
     Row::Do { icon, text: text.into(), key, on: true, act: Rc::new(act) }
@@ -107,6 +108,12 @@ pub fn menu(at: &impl IsA<gtk::Widget>, x: f64, y: f64, rows: Vec<Row>) {
     let n = rows.len();
     for (i, r) in rows.into_iter().enumerate() {
         match r {
+            Row::Head(t) => {
+                let l = css(label(&t), "dim small bold");
+                l.set_margin_start(10);
+                l.set_margin_bottom(3);
+                b.append(&l);
+            }
             Row::Sep => {
                 if !last_sep && i + 1 < n {
                     b.append(&sep("hsep"));
@@ -173,6 +180,21 @@ pub struct Dialog {
     pub buttons: gtk::Box,
 }
 impl Dialog {
+    /// A question with a heading and an explanation.
+    pub fn ask(parent: &impl IsA<gtk::Window>, title: &str, note: &str) -> Dialog {
+        let d = Dialog::new(parent, title, 460);
+        let l = wrap_label(note);
+        l.set_width_chars(36);
+        l.set_max_width_chars(46);
+        d.body.append(&l);
+        d
+    }
+    pub fn button(&self, text: &str, class: &str, f: impl Fn() + 'static) -> gtk::Button {
+        let w = self.window.clone();
+        let b = css(button("", Some(text), "", move || { w.close(); f() }), class);
+        self.buttons.append(&b);
+        b
+    }
     pub fn new(parent: &impl IsA<gtk::Window>, title: &str, width: i32) -> Dialog {
         let w = css(gtk::Window::new(), "klasor");
         w.set_transient_for(Some(parent));

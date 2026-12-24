@@ -5,14 +5,17 @@
 Klasor is meant to need no getting used to: if you have ever used a file manager, you already know this one.
 *Klasör* is Turkish for "folder".
 
-> **Early version, view only.** 0.1 shows and opens files. It has no code that can change, move or delete them
-> (a test checks this), so it is safe to try beside your current file manager.
+> **Early version.** Copying, moving, renaming and deleting are new in 0.2. They are built to be careful (see below),
+> but keep a backup of what matters, as you should with any young file manager.
 
 ## What works
 
 - Tabs, with history, reopening and duplicating
 - Three views (icons, list, details), each folder remembering its own view, sorting and size
+- Sorting with folders first or mixed in, and grouping by day or type
 - **Your own sidebar**: lists of folders with your names, colors and icons, placed anywhere, above or below the system folders
+- New folder, copy, cut, paste, move, rename (click a selected name, or F2), trash and restore, all with **undo and redo**
+- Drag and drop between folders, tabs, the path bar, the sidebar and other programs
 - Clear file icons that say what a file is, or the icons of the apps that open them
 - An information panel with previews, page and word counts, dimensions and lengths
 - Search in a folder and everything inside it
@@ -21,9 +24,20 @@ Klasor is meant to need no getting used to: if you have ever used a file manager
 - Light and dark, five color schemes, date formats, single or double click, and a right-click menu you can trim
 - Shortcuts that also work while a Hebrew or Arabic keyboard layout is active
 
+## How it treats your files
+
+- Nothing is ever overwritten. "Replace" puts the old file in the trash first.
+- An interrupted copy leaves no half-finished file behind.
+- Moving to another drive removes the original only after the copy is complete and checked.
+- System folders, whole drives and your home folder cannot be renamed, moved or deleted.
+- Sensitive folders (Documents, settings, keys, synced cloud folders) ask first, and deleting them for good means typing their name.
+- Undo never destroys anything: what it takes away goes to the trash.
+
+All of this lives in [`src/ops.rs`](src/ops.rs), with its tests.
+
 ## Next
 
-Copying, moving, renaming and deleting with undo; compressing and looking inside archives; connecting to servers (SMB, WebDAV, SFTP).
+Compressing and looking inside archives; connecting to servers (SMB, WebDAV, SFTP).
 
 ## Install
 
@@ -45,6 +59,10 @@ cargo run --release
 | Ctrl+T, Ctrl+W, Ctrl+Shift+T | New tab, close it, reopen it |
 | Ctrl+Tab, Ctrl+1…9 | Switch tabs |
 | Alt+arrows, Backspace | Back, forward, up |
+| Ctrl+C, Ctrl+X, Ctrl+V | Copy, cut, paste |
+| Ctrl+Z, Ctrl+Y | Undo, redo |
+| Ctrl+Shift+N, F2 | New folder, rename |
+| Delete, Shift+Delete | Trash, delete for good |
 | Ctrl+F, Ctrl+L | Search, type a path |
 | Ctrl+H, F5 | Hidden files, refresh |
 | Alt+Enter, Ctrl+, | Properties, settings |

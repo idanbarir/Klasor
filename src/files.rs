@@ -19,10 +19,12 @@ pub struct Entry {
     /// Folder it was found in, for search results.
     pub found_in: Option<String>,
     pub key: glib::FilenameCollationKey,
+    /// The heading it stands under, when the list is grouped.
+    pub group: Option<(i64, String)>,
 }
 impl Entry {
     pub fn same(&self, o: &Entry) -> bool {
-        self.path == o.path && self.size == o.size && self.mtime == o.mtime && self.is_dir == o.is_dir
+        self.path == o.path && self.size == o.size && self.mtime == o.mtime && self.is_dir == o.is_dir && self.group == o.group
     }
     pub fn ext(&self) -> String {
         if self.is_dir { String::new() } else { format::ext(&self.name) }
@@ -41,7 +43,7 @@ impl Entry {
     pub fn new(path: PathBuf) -> Entry {
         let name = path.file_name().map_or("/".into(), |s| s.to_string_lossy().into_owned());
         let is_link = path.is_symlink();
-        let mut e = Entry { key: glib::FilenameCollationKey::from(name.as_str()), name, path, is_dir: false, is_link, size: 0, mtime: 0, found_in: None };
+        let mut e = Entry { key: glib::FilenameCollationKey::from(name.as_str()), name, path, is_dir: false, is_link, size: 0, mtime: 0, found_in: None, group: None };
         e.stat();
         e
     }
@@ -66,7 +68,7 @@ pub fn load(dir: &Path, stop: &AtomicBool, send: impl Fn(Loaded)) {
     for d in rd.flatten() {
         let name = d.file_name().to_string_lossy().into_owned();
         let t = d.file_type().ok();
-        v.push(Entry { key: glib::FilenameCollationKey::from(name.as_str()), name, path: d.path(), is_dir: t.is_some_and(|t| t.is_dir()), is_link: t.is_some_and(|t| t.is_symlink()), size: 0, mtime: 0, found_in: None });
+        v.push(Entry { key: glib::FilenameCollationKey::from(name.as_str()), name, path: d.path(), is_dir: t.is_some_and(|t| t.is_dir()), is_link: t.is_some_and(|t| t.is_symlink()), size: 0, mtime: 0, found_in: None, group: None });
     }
     let (start, mut early) = (Instant::now(), false);
     for i in 0..v.len() {
@@ -116,6 +118,30 @@ pub fn search(dir: &Path, q: &str, hidden: bool, stop: &AtomicBool, send: impl F
     send(batch);
 }
 
+/// Gives every entry its heading. Days run from the newest, unless the list
+/// itself is sorted from the oldest; types go by name.
+pub fn group(v: &mut [Entry], by: &str, sort: &str, desc: bool, dirs_first: bool, now: i64) {
+    let mut kinds: Vec<&'static str> = vec![];
+    let kind = |e: &Entry| crate::i18n::tr(if e.is_dir { "k_folder" } else { format::kind(&e.ext()).key });
+    if by == "type" {
+        kinds = v.iter().map(kind).collect();
+        kinds.sort_by_key(|k| (dirs_first && *k != crate::i18n::tr("k_folder"), *k));
+        kinds.dedup();
+    }
+    for e in v {
+        e.group = match by {
+            "day" => {
+                let (n, t) = format::day_group(e.mtime, now);
+                Some((if sort == "modified" && !desc { n } else { -n }, t))
+            }
+            "type" => {
+                let k = kind(e);
+                Some((kinds.iter().position(|x| *x == k).unwrap() as i64, k.into()))
+            }
+            _ => None,
+        };
+    }
+}
 pub fn sort(v: &mut [Entry], by: &str, desc: bool, dirs_first: bool) {
     // for whole folders the kind text only matters by name, so extension order is enough
     v.sort_by(|a, b| {
@@ -129,7 +155,8 @@ pub fn sort(v: &mut [Entry], by: &str, desc: bool, dirs_first: bool) {
             }
             _ => a.key.cmp(&b.key),
         };
-        first.then(if desc { o.reverse() } else { o }).then_with(|| a.key.cmp(&b.key))
+        let head = |e: &Entry| e.group.as_ref().map(|g| g.0);
+        head(a).cmp(&head(b)).then(first).then(if desc { o.reverse() } else { o }).then_with(|| a.key.cmp(&b.key))
     });
 }
 
@@ -189,6 +216,26 @@ mod tests {
         sort(&mut v, "size", true, true);
         assert_eq!(v[2].name, "img9.txt");
         assert_eq!(v[0].name, "link", "folders stay first when reversed");
+    }
+    #[test]
+    fn grouping_keeps_the_order_inside() {
+        let t = tempfile::tempdir().unwrap();
+        for n in ["b.txt", "a.txt", "z.jpg", "c.pdf"] {
+            fs::write(t.path().join(n), n).unwrap();
+        }
+        fs::create_dir(t.path().join("m")).unwrap();
+        let mut v = all(t.path());
+        group(&mut v, "type", "name", false, true, 0);
+        sort(&mut v, "name", false, true);
+        assert_eq!(names(&v), ["m", "z.jpg", "c.pdf", "a.txt", "b.txt"]);
+        assert_eq!(v[1].group.as_ref().unwrap().1, "Image");
+        sort(&mut v, "name", true, true);
+        assert_eq!(names(&v)[3..], ["b.txt", "a.txt"]);
+        group(&mut v, "none", "name", false, true, 0);
+        assert!(v[0].group.is_none());
+        // folders among the files
+        sort(&mut v, "name", false, false);
+        assert_eq!(names(&v), ["a.txt", "b.txt", "c.pdf", "m", "z.jpg"]);
     }
     #[test]
     fn missing_and_search() {

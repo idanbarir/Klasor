@@ -32,6 +32,7 @@ pub struct Tab {
     pub query: RefCell<String>,
     all: RefCell<Vec<Entry>>,
     store: gio::ListStore,
+    heads: gtk::SortListModel,
     pub sel: gtk::MultiSelection,
     pub state: Cell<State>,
     stop: RefCell<Stop>,
@@ -39,6 +40,13 @@ pub struct Tab {
     again: Cell<bool>,
     icons: RefCell<Vec<glib::WeakRef<FileIcon>>>,
     typed: RefCell<(String, i64)>,
+    /// Cells of the name column that exist now, to rename in and to repaint.
+    cells: RefCell<Vec<(glib::WeakRef<gtk::ListItem>, glib::WeakRef<gtk::Box>)>>,
+    /// To be marked, and perhaps renamed, once the folder is read.
+    after: RefCell<Option<(Vec<PathBuf>, bool)>>,
+    /// Counts events; a pending click-to-rename is dropped when it moves on.
+    pub slow: Cell<u32>,
+    takes: Cell<bool>,
 }
 
 /// How a folder is shown: its own memory, or the defaults.
@@ -76,6 +84,8 @@ type Tasks = Rc<RefCell<HashMap<gtk::ListItem, Vec<glib::JoinHandle<()>>>>>;
 impl Tab {
     pub fn new(p: PathBuf) -> Rc<Tab> {
         let store = gio::ListStore::new::<glib::BoxedAnyObject>();
+        // adds the headings; the order is already right and stays as it is
+        let heads = gtk::SortListModel::new(Some(store.clone()), None::<gtk::Sorter>);
         let scroll = css(gtk::ScrolledWindow::new(), "files");
         scroll.set_vexpand(true);
         scroll.set_hexpand(true);
@@ -95,14 +105,19 @@ impl Tab {
             at: Cell::new(0),
             query: RefCell::default(),
             all: RefCell::default(),
-            sel: gtk::MultiSelection::new(Some(store.clone())),
+            sel: gtk::MultiSelection::new(Some(heads.clone())),
             store,
+            heads,
             state: Cell::new(State::Loading),
             stop: RefCell::default(),
             monitor: RefCell::default(),
             again: Cell::new(false),
             icons: RefCell::default(),
             typed: RefCell::default(),
+            cells: RefCell::default(),
+            after: RefCell::default(),
+            slow: Cell::new(0),
+            takes: Cell::new(false),
         })
     }
     pub fn dir(&self) -> PathBuf {
@@ -163,6 +178,9 @@ impl Tab {
                     if let Some(p) = &select {
                         tab.reveal(p);
                     }
+                    if s == State::Ready {
+                        tab.settle(&win);
+                    }
                 }
             });
             self.watch(w, &dir);
@@ -219,7 +237,9 @@ impl Tab {
         let v = view_of(&self.dir());
         let (hidden, first) = config::get(|c| (c.hidden, c.dirs_first));
         let mut l: Vec<Entry> = self.all.borrow().iter().filter(|e| hidden || !e.hidden()).cloned().collect();
+        files::group(&mut l, &v.group, &v.sort, v.desc, first, glib::DateTime::now_local().map_or(0, |d| d.to_unix()));
         files::sort(&mut l, &v.sort, v.desc, first);
+        self.head_by(v.group != "none");
         let n = self.store.n_items() as usize;
         let same = |i: usize, e: &Entry| self.store.item(i as u32).is_some_and(|o| o.downcast_ref::<glib::BoxedAnyObject>().unwrap().borrow::<Entry>().same(e));
         let pre = l.iter().take(n).enumerate().take_while(|(i, e)| same(*i, e)).count();
@@ -236,6 +256,35 @@ impl Tab {
         }
         self.message(l.is_empty());
         w.tab_changed(self);
+    }
+    fn head_by(&self, on: bool) {
+        if on == self.heads.section_sorter().is_some() {
+            return;
+        }
+        let s = on.then(|| gtk::CustomSorter::new(|a, b| {
+            let g = |o: &glib::Object| o.downcast_ref::<glib::BoxedAnyObject>().unwrap().borrow::<Entry>().group.as_ref().map(|g| g.0);
+            g(a).cmp(&g(b)).into()
+        }));
+        self.heads.set_section_sorter(s.as_ref());
+    }
+    /// The heading over a group: its name and how many are in it.
+    fn header() -> gtk::SignalListItemFactory {
+        let f = gtk::SignalListItemFactory::new();
+        f.connect_setup(|_, o| {
+            let h = o.downcast_ref::<gtk::ListHeader>().unwrap();
+            let b = css(hbox(8), "group");
+            b.append(&css(name_label(""), "bold"));
+            b.append(&css(name_label(""), "dim small"));
+            h.set_child(Some(&b));
+        });
+        f.connect_bind(|_, o| {
+            let h = o.downcast_ref::<gtk::ListHeader>().unwrap();
+            let Some(e) = h.item().map(|o| entry(&o)) else { return };
+            let a = h.child().and_then(|c| c.first_child()).and_downcast::<gtk::Label>().unwrap();
+            a.set_text(e.group.as_ref().map_or("", |g| &g.1));
+            a.next_sibling().and_downcast::<gtk::Label>().unwrap().set_text(&h.n_items().to_string());
+        });
+        f
     }
     fn message(&self, none: bool) {
         clear(&self.empty);
@@ -255,6 +304,96 @@ impl Tab {
             self.empty.append(&css(gtk::Label::new(Some(b)), "dim"));
         }
     }
+    /// Marks these files when they show up.
+    pub fn expect(&self, p: Vec<PathBuf>, rename: bool) {
+        self.after.replace(Some((p, rename)));
+    }
+    fn settle(self: &Rc<Self>, w: &Rc<Win>) {
+        let Some((p, rename)) = self.after.take() else { return };
+        let want: HashSet<&PathBuf> = p.iter().collect();
+        let hits: Vec<u32> = (0..self.len()).filter(|i| self.item(*i).is_some_and(|e| want.contains(&e.path))).collect();
+        let Some(first) = hits.first().copied() else { return };
+        self.go_to(first);
+        let (s, m) = (gtk::Bitset::new_empty(), gtk::Bitset::new_range(0, self.len()));
+        hits.iter().for_each(|i| { s.add(*i); });
+        self.sel.set_selection(&s, &m);
+        if rename {
+            let (t, w) = (self.clone(), w.clone());
+            // once the row has its place on the screen
+            glib::timeout_add_local_once(std::time::Duration::from_millis(60), move || t.rename(&w));
+        }
+    }
+    /// Turns the marked file's name into a field.
+    pub fn rename(self: &Rc<Self>, w: &Rc<Win>) {
+        let s = self.selected();
+        let [e] = &s[..] else { return };
+        let i = gtk::BitsetIter::init_first(&self.sel.selection()).map_or(0, |x| x.1);
+        let Some(cell) = self.cells.borrow().iter().find(|c| c.0.upgrade().is_some_and(|l| l.item().is_some() && l.position() == i)).and_then(|c| c.1.upgrade()) else { return };
+        let Some(texts) = cell.last_child().and_downcast::<gtk::Box>() else { return };
+        let Some(name) = texts.first_child().filter(|n| n.is::<gtk::Label>()) else { return };
+        let f = gtk::Entry::new();
+        f.set_text(&e.name);
+        f.set_hexpand(true);
+        f.set_width_chars(8);
+        describe(&f, tr("rename"));
+        name.set_visible(false);
+        texts.prepend(&f);
+        let done = Rc::new(Cell::new(false));
+        let end = {
+            let (f, name, texts, w, p, t) = (f.downgrade(), name.downgrade(), texts.downgrade(), w.clone(), e.path.clone(), self.clone());
+            move |keep: bool, focus: bool| {
+                if done.replace(true) {
+                    return;
+                }
+                let (f, name, texts, w, p, t) = (f.clone(), name.clone(), texts.clone(), w.clone(), p.clone(), t.clone());
+                // the field is still handling its own event
+                glib::idle_add_local_once(move || {
+                    let Some(f) = f.upgrade() else { return };
+                    let new = f.text().trim().to_string();
+                    if focus {
+                        t.focus();
+                    }
+                    if let Some(x) = texts.upgrade() {
+                        x.remove(&f);
+                    }
+                    if let Some(n) = name.upgrade() {
+                        n.set_visible(true);
+                    }
+                    if keep {
+                        crate::work::rename(&w, p, new);
+                    }
+                });
+            }
+        };
+        let x = end.clone();
+        f.connect_activate(move |_| x(true, true));
+        let k = gtk::EventControllerKey::new();
+        let x = end.clone();
+        k.connect_key_pressed(move |_, key, _, _| {
+            if key == gdk::Key::Escape {
+                x(false, true);
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        f.add_controller(k);
+        let fo = gtk::EventControllerFocus::new();
+        fo.connect_leave(move |_| end(true, false));
+        f.add_controller(fo);
+        f.grab_focus();
+        let stem = if e.is_dir { e.name.chars().count() } else { format::split_ext(&e.name).0.chars().count() };
+        f.select_region(0, stem as i32);
+    }
+    /// Shows which files wait to be moved.
+    pub fn repaint(&self) {
+        self.cells.borrow_mut().retain(|c| {
+            let (Some(l), Some(b)) = (c.0.upgrade(), c.1.upgrade()) else { return false };
+            if let Some(e) = l.item().map(|o| entry(&o)) {
+                if crate::work::is_cut(&e.path) { b.add_css_class("cut") } else { b.remove_css_class("cut") }
+            }
+            true
+        });
+    }
     pub fn reveal(&self, p: &Path) {
         let Some(i) = (0..self.store.n_items()).find(|i| self.item(*i).is_some_and(|e| e.path == p)) else { return };
         self.go_to(i);
@@ -266,6 +405,8 @@ impl Tab {
             v.set_enable_rubberband(on);
         } else if let Some(v) = c.and_downcast_ref::<gtk::GridView>() {
             v.set_enable_rubberband(on);
+        } else if let Some(v) = c.and_downcast_ref::<gtk::ListView>() {
+            v.set_enable_rubberband(on);
         }
     }
     fn go_to(&self, i: u32) {
@@ -274,6 +415,8 @@ impl Tab {
         if let Some(v) = c.and_downcast_ref::<gtk::ColumnView>() {
             v.scroll_to(i, None, f, None);
         } else if let Some(v) = c.and_downcast_ref::<gtk::GridView>() {
+            v.scroll_to(i, f, None);
+        } else if let Some(v) = c.and_downcast_ref::<gtk::ListView>() {
             v.scroll_to(i, f, None);
         }
     }
@@ -309,6 +452,7 @@ impl Tab {
     pub fn build(self: &Rc<Self>, w: &Rc<Win>) {
         let v = view_of(&self.dir());
         self.icons.borrow_mut().clear();
+        self.cells.borrow_mut().clear();
         let single = config::get(|c| c.click == "single");
         let tasks: Tasks = Rc::default();
         let act = {
@@ -325,7 +469,18 @@ impl Tab {
             cv.set_enable_rubberband(true);
             cv.connect_activate(move |_, i| act(i));
             self.columns(w, &cv, &v, &tasks);
+            if v.group != "none" {
+                cv.set_header_factory(Some(&Self::header()));
+            }
             cv.upcast()
+        } else if v.view == "list" && v.group != "none" {
+            // the grid has no headings in this GTK, so a grouped list is one column
+            let lv = gtk::ListView::new(Some(self.sel.clone()), Some(self.factory(w, &v, &tasks)));
+            lv.set_single_click_activate(single);
+            lv.set_enable_rubberband(true);
+            lv.set_header_factory(Some(&Self::header()));
+            lv.connect_activate(move |_, i| act(i));
+            css(lv, "rows").upcast()
         } else {
             let gv = gtk::GridView::new(Some(self.sel.clone()), Some(self.factory(w, &v, &tasks)));
             gv.set_single_click_activate(single);
@@ -349,6 +504,10 @@ impl Tab {
             win.folder_menu(&g.widget().unwrap(), x, y);
         });
         self.scroll.add_controller(g);
+        if !self.takes.replace(true) {
+            let t = Rc::downgrade(self);
+            crate::work::accept(w, &self.scroll, false, move || t.upgrade().filter(|t| t.query.borrow().is_empty()).map(|t| t.dir()));
+        }
     }
 
     fn wire(self: &Rc<Self>, w: &Rc<Win>, cell: &gtk::Box, li: &gtk::ListItem) {
@@ -368,9 +527,8 @@ impl Tab {
                 win.new_tab(e.path, false);
             }
         });
-        // files can be dragged out to other programs, always as a copy
         let d = gtk::DragSource::new();
-        d.set_actions(gdk::DragAction::COPY);
+        d.set_actions(gdk::DragAction::COPY | gdk::DragAction::MOVE);
         // Dragging starts on the icon or the name, or anywhere on a file that
         // is already marked. Elsewhere, pulling draws a selection frame.
         let holds = {
@@ -384,8 +542,25 @@ impl Tab {
         };
         let press = gtk::GestureClick::new();
         press.set_propagation_phase(gtk::PropagationPhase::Capture);
-        let (t, h) = (self.clone(), holds.clone());
-        press.connect_pressed(move |_, _, x, y| {
+        let (t, h, l, win) = (self.clone(), holds.clone(), li.downgrade(), w.clone());
+        press.connect_pressed(move |g, n, x, y| {
+            t.slow.set(t.slow.get() + 1);
+            // a single click on the name of the one marked file renames it
+            let on_name = || {
+                let c = g.widget()?.downcast::<gtk::Box>().ok()?;
+                let name = c.last_child().and_downcast::<gtk::Box>()?.first_child()?;
+                Some(c.pick(x, y, gtk::PickFlags::DEFAULT)? == name && name.is::<gtk::Label>())
+            };
+            let plain = !g.current_event_state().intersects(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK);
+            let ready = config::get(|c| c.slow_rename && c.click == "double");
+            if n == 1 && plain && ready && on_name() == Some(true) && l.upgrade().is_some_and(|l| t.sel.is_selected(l.position())) && t.sel.selection().size() == 1 && !win.in_trash() {
+                let (t, win, at) = (t.clone(), win.clone(), t.slow.get());
+                glib::timeout_add_local_once(std::time::Duration::from_millis(550), move || {
+                    if t.slow.get() == at && win.window.is_active() && t.sel.selection().size() == 1 {
+                        t.rename(&win);
+                    }
+                });
+            }
             if h(x, y) {
                 t.frame(false);
                 let t = t.clone();
@@ -405,13 +580,19 @@ impl Tab {
             let p: Vec<_> = t.selected().into_iter().map(|e| e.path).collect();
             Some(system::file_list(&p))
         });
-        let l = li.downgrade();
+        let (l, t) = (li.downgrade(), self.clone());
         d.connect_drag_begin(move |d, _| {
+            t.slow.set(t.slow.get() + 1);
             if let Some(c) = l.upgrade().and_then(|l| l.child()).and_then(|c| c.first_child()) {
                 d.set_icon(Some(&gtk::WidgetPaintable::new(Some(&c))), 12, 12);
             }
         });
         cell.add_controller(d);
+        let (t, l) = (Rc::downgrade(self), li.downgrade());
+        crate::work::accept(w, cell, true, move || {
+            let e = t.upgrade()?.item(l.upgrade()?.position())?;
+            e.is_dir.then_some(e.path)
+        });
     }
     fn fill_icon(&self, ic: &FileIcon, e: &Entry, px: i32) -> Option<glib::JoinHandle<()>> {
         ic.set_size(px);
@@ -482,6 +663,7 @@ impl Tab {
                 cut
             });
             li.set_child(Some(&c));
+            tab.cells.borrow_mut().push((li.downgrade(), c.downgrade()));
             tab.wire(&win, &c, li);
         });
         let (tab, ts) = (self.clone(), tasks.clone());
@@ -491,7 +673,13 @@ impl Tab {
             let c = li.child().unwrap();
             let ic = c.first_child().and_downcast::<FileIcon>().unwrap();
             let texts = ic.next_sibling().unwrap();
+            // a rename field left over from another file goes first
+            if let Some(f) = texts.first_child().filter(|f| f.is::<gtk::Entry>()) {
+                texts.downcast_ref::<gtk::Box>().unwrap().remove(&f);
+            }
             let name = texts.first_child().and_downcast::<gtk::Label>().unwrap();
+            name.set_visible(true);
+            if crate::work::is_cut(&e.path) { c.add_css_class("cut") } else { c.remove_css_class("cut") }
             let sub = name.next_sibling().and_downcast::<gtk::Label>().unwrap();
             name.set_text(&format::name(&e.name, e.is_dir, config::get(|c| c.ext)));
             sub.set_visible(e.found_in.is_some());

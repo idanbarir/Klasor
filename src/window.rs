@@ -6,7 +6,8 @@ use crate::i18n::{count, rtl, tr, trn};
 use crate::icons::Glyph;
 use crate::tab::{set_view, view_of, State, Tab};
 use crate::ui::*;
-use crate::{dialogs, format, icons, keys, sidebar, system, theme};
+use crate::ops::Ops;
+use crate::{dialogs, format, icons, keys, sidebar, system, theme, work};
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib, pango};
 use std::cell::{Cell, RefCell};
@@ -34,6 +35,18 @@ pub struct Ui {
     zoom: gtk::Scale,
     toast: gtk::Revealer,
     toast_text: gtk::Label,
+    toast_undo: gtk::Button,
+    over: gtk::Overlay,
+    needs: RefCell<Vec<(gtk::Button, Need)>>,
+}
+/// When a toolbar button can be pressed.
+#[derive(Clone, Copy, PartialEq)]
+enum Need {
+    Any,
+    One,
+    Paste,
+    Undo,
+    Full,
 }
 pub struct Win {
     pub window: gtk::ApplicationWindow,
@@ -45,13 +58,19 @@ pub struct Win {
     info_stop: RefCell<Arc<AtomicBool>>,
     info_wait: Cell<bool>,
     quiet: Cell<bool>,
-    narrow: Cell<bool>,
+    /// 0: all labels, 1: only the main ones, 2: none.
+    narrow: Cell<u8>,
+    pub jobs: gtk::Box,
+    closing: Cell<bool>,
 }
 
 pub async fn space(p: PathBuf) -> Option<(u64, u64)> {
     let i = gio::File::for_path(p).query_filesystem_info_future("filesystem::free,filesystem::size", glib::Priority::DEFAULT).await.ok()?;
     let (f, s) = (i.attribute_uint64("filesystem::free"), i.attribute_uint64("filesystem::size"));
     (s > 0).then_some((f, s))
+}
+fn slimness(w: i32) -> u8 {
+    if w < 1130 { 2 } else if w < 1330 { 1 } else { 0 }
 }
 thread_local!(static CSS: gtk::CssProvider = gtk::CssProvider::new());
 fn load_css() {
@@ -89,7 +108,9 @@ impl Win {
             info_stop: RefCell::default(),
             info_wait: Cell::new(false),
             quiet: Cell::new(false),
-            narrow: Cell::new(a < 1060),
+            narrow: Cell::new(slimness(a)),
+            jobs: css(vbox(10), "jobs"),
+            closing: Cell::new(false),
         });
         w.actions();
         w.keys();
@@ -97,8 +118,32 @@ impl Win {
         for p in if start.is_empty() { vec![glib::home_dir()] } else { start } {
             w.new_tab(p, true);
         }
+        w.jobs.set_halign(gtk::Align::End);
+        w.jobs.set_valign(gtk::Align::End);
+        w.jobs.set_margin_bottom(46);
+        w.jobs.set_margin_end(16);
+        w.jobs.set_visible(false);
+        w.ui().over.add_overlay(&w.jobs);
+        let me = Rc::downgrade(&w);
+        WidgetExt::display(&w.window).clipboard().connect_changed(move |c| {
+            if let Some(w) = me.upgrade() {
+                work::clipboard_changed(&w, c);
+            }
+        });
         let me = w.clone();
         w.window.connect_close_request(move |x| {
+            if work::busy() && !me.closing.get() {
+                let d = Dialog::ask(&me.window, tr("busy"), tr("busy_note"));
+                d.go(tr("busy_wait"), || {});
+                let m = me.clone();
+                d.button(tr("busy_close"), "", move || {
+                    m.closing.set(true);
+                    work::stop_all();
+                    m.window.close();
+                });
+                d.window.present();
+                return glib::Propagation::Stop;
+            }
             me.tab().save_widths();
             config::set(|c| {
                 c.maximized = x.is_maximized();
@@ -252,22 +297,33 @@ impl Win {
         toast.set_halign(gtk::Align::Center);
         toast.set_valign(gtk::Align::End);
         toast.set_margin_bottom(50);
-        toast.set_can_target(false);
         let toast_text = gtk::Label::new(None);
         toast_text.set_ellipsize(pango::EllipsizeMode::Middle);
         let tb = css(hbox(0), "toast");
         tb.append(&toast_text);
+        let w = self.clone();
+        let toast_undo = button("", Some(tr("undo")), "", move || {
+            w.ui().toast.set_reveal_child(false);
+            work::undo(&w)
+        });
+        toast_undo.set_margin_start(10);
+        tb.append(&toast_undo);
+        toast.set_can_target(false);
         toast.set_child(Some(&tb));
         let over = gtk::Overlay::new();
         over.set_child(Some(&all));
         over.add_overlay(&toast);
 
-        let ui = Rc::new(Ui { tabs, back, fwd, up, crumbs, search, act, stack, side, side_scroll, info, info_scroll, count, free, zoom, toast, toast_text });
+        let ui = Rc::new(Ui { tabs, back, fwd, up, crumbs, search, act, stack, side, side_scroll, info, info_scroll, count, free, zoom, toast, toast_text, toast_undo, over: over.clone(), needs: RefCell::default() });
         for t in self.tabs.borrow().iter() {
             if let Some(o) = &old {
                 o.stack.remove(&t.root);
             }
             ui.stack.add_child(&t.root);
+        }
+        if let Some(o) = &old {
+            o.over.remove_overlay(&self.jobs);
+            over.add_overlay(&self.jobs);
         }
         self.ui.replace(Some(ui));
         self.window.set_child(Some(&over));
@@ -346,6 +402,20 @@ impl Win {
             if i == self.on.get() {
                 b.add_css_class("on");
             }
+            // resting on a tab while dragging opens it; dropping puts files there
+            let d2 = d.clone();
+            work::accept(self, &b, true, move || Some(d2.clone()));
+            let m = gtk::DropControllerMotion::new();
+            let (w, wait) = (self.clone(), Rc::new(Cell::new(0u32)));
+            let w1 = wait.clone();
+            m.connect_enter(move |_, _, _| {
+                let n = wait.get() + 1;
+                wait.set(n);
+                let (w, wait) = (w.clone(), wait.clone());
+                glib::timeout_add_local_once(std::time::Duration::from_millis(650), move || if wait.get() == n { w.select_tab(i) });
+            });
+            m.connect_leave(move |_| w1.set(w1.get() + 1));
+            b.add_controller(m);
             let w = self.clone();
             on_click(&b, 2, move |_, _, _, _| w.close_tab(i));
             let w = self.clone();
@@ -408,6 +478,8 @@ impl Win {
             }
             let (w, p2) = (self.clone(), p.clone());
             let b = button("", Some(&system::title(&p)), "", move || w.go(&p2));
+            let p3 = p.clone();
+            work::accept(self, &b, true, move || Some(p3.clone()));
             if i + 1 == n {
                 b.add_css_class("bold");
             }
@@ -465,35 +537,51 @@ impl Win {
     fn draw_actions(self: &Rc<Self>) {
         let ui = self.ui();
         clear(&ui.act);
+        ui.needs.borrow_mut().clear();
         let v = view_of(&self.dir());
-        let any = !self.tab().sel.selection().is_empty();
         let slim = self.narrow.get();
-        let b = |icon: &str, text: &str, key: &str, f: fn(&Rc<Win>)| {
+        let b = |icon: &str, text: &str, key: &str, side: bool, f: fn(&Rc<Win>)| {
             let w = self.clone();
             let tip = if key.is_empty() { text.to_string() } else { format!("{text} ({key})") };
-            button(icon, (!slim).then_some(text), &tip, move || f(&w))
+            button(icon, (slim == 0 || slim == 1 && !side).then_some(text), &tip, move || f(&w))
         };
-        let copy = b("copy", tr("copy"), "Ctrl+C", |w| w.copy());
-        copy.set_sensitive(any);
-        ui.act.append(&copy);
-        ui.act.append(&b("term", tr("terminal"), "", |w| w.terminal(&w.dir())));
-        ui.act.append(&b("pin", tr("pin"), "", |w| sidebar::pin(w, &w.dir())));
+        let add = |x: gtk::Button, n: Option<Need>| {
+            ui.act.append(&x);
+            if let Some(n) = n {
+                ui.needs.borrow_mut().push((x, n));
+            }
+        };
+        if self.in_trash() {
+            add(b("undo", tr("restore"), "", false, |w| work::restore(w, w.paths())), Some(Need::Any));
+            add(b("x", tr("delete_perm"), "Delete", false, |w| work::delete(w, w.paths())), Some(Need::Any));
+            add(b("trash", tr("empty_trash"), "", false, |w| work::empty_trash(w, &w.dir())), Some(Need::Full));
+        } else {
+            add(b("nf", tr("new_folder"), "Ctrl+Shift+N", false, work::new_folder), None);
+            ui.act.append(&sep("vsep"));
+            add(b("cut", tr("cut"), "Ctrl+X", false, |w| work::put(w, w.paths(), true)), Some(Need::Any));
+            add(b("copy", tr("copy"), "Ctrl+C", false, |w| work::put(w, w.paths(), false)), Some(Need::Any));
+            add(b("paste", tr("paste"), "Ctrl+V", false, work::paste), Some(Need::Paste));
+            add(b("ren", tr("rename"), "F2", false, |w| w.tab().rename(w)), Some(Need::One));
+            add(b("trash", tr("delete"), "Delete", false, |w| work::trash(w, w.paths())), Some(Need::Any));
+        }
+        ui.act.append(&sep("vsep"));
+        add(b("undo", tr("undo"), "Ctrl+Z", true, work::undo), Some(Need::Undo));
         ui.act.append(&spacer());
-        let s = b("sort", tr("sort"), "", |_| {});
+        let s = b("sort", tr("sort"), "", false, |_| {});
         let w = self.clone();
         s.connect_clicked(move |b| w.sort_menu(b));
         ui.act.append(&s);
         ui.act.append(&sep("vsep"));
         for k in ["icons", "list", "details"] {
             let w = self.clone();
-            let x = button(k, (!slim).then_some(tr(k)), tr(k), move || w.set_kind(k));
+            let x = button(k, (slim == 0).then_some(tr(k)), tr(k), move || w.set_kind(k));
             if v.view == k {
                 x.add_css_class("on");
             }
             ui.act.append(&x);
         }
         ui.act.append(&sep("vsep"));
-        let i = b("info", tr("info"), "", |w| {
+        let i = b("info", tr("info"), "", true, |w| {
             config::set(|c| c.info = !c.info);
             w.draw_actions();
             w.selection_changed();
@@ -502,7 +590,74 @@ impl Win {
             i.add_css_class("on");
         }
         ui.act.append(&i);
-        ui.act.append(&b("set", tr("settings"), "Ctrl+,", dialogs::settings));
+        ui.act.append(&b("set", tr("settings"), "Ctrl+,", false, dialogs::settings));
+        self.update_actions();
+    }
+    pub fn update_actions(&self) {
+        if self.tabs.borrow().is_empty() {
+            return;
+        }
+        let (n, len) = (self.tab().sel.selection().size(), self.tab().len());
+        let paste = work::can_paste(&WidgetExt::display(&self.window));
+        for (b, k) in self.ui().needs.borrow().iter() {
+            b.set_sensitive(match k {
+                Need::Any => n > 0,
+                Need::One => n == 1,
+                Need::Paste => paste,
+                Need::Undo => work::can_undo(),
+                Need::Full => len > 0,
+            });
+        }
+    }
+    pub fn in_trash(&self) -> bool {
+        Ops::user().is_trash(&self.dir())
+    }
+    pub fn paths(&self) -> Vec<PathBuf> {
+        self.tab().selected().into_iter().map(|e| e.path).collect()
+    }
+    /// Marks files in every tab that shows their folder.
+    pub fn select_in(self: &Rc<Self>, dir: &Path, p: Vec<PathBuf>) {
+        for t in self.tabs.borrow().iter().filter(|t| t.dir() == dir && t.query.borrow().is_empty()) {
+            t.expect(p.clone(), false);
+        }
+    }
+    pub fn start_rename(self: &Rc<Self>, p: PathBuf) {
+        let t = self.tab();
+        if !t.query.borrow().is_empty() {
+            t.query.borrow_mut().clear();
+            self.quiet.set(true);
+            self.ui().search.set_text("");
+            self.quiet.set(false);
+        }
+        t.expect(vec![p], true);
+        t.load(self, None);
+    }
+    /// Reads the open folders again. File watching does this too, but not on
+    /// every network drive.
+    pub fn files_changed(self: &Rc<Self>) {
+        for t in self.tabs.borrow().iter() {
+            t.load(self, None);
+        }
+        self.update_actions();
+    }
+    /// Tabs and sidebar entries go along with a folder that got a new name.
+    pub fn follow(self: &Rc<Self>, from: &Path, to: &Path) {
+        let new = |p: &Path| p.strip_prefix(from).ok().map(|r| if r.as_os_str().is_empty() { to.to_path_buf() } else { to.join(r) });
+        for t in self.tabs.borrow().iter() {
+            t.hist.borrow_mut().iter_mut().for_each(|p| if let Some(n) = new(p) { *p = n });
+        }
+        config::set(|c| {
+            c.side.iter_mut().filter_map(|s| s.path.as_mut()).for_each(|p| if let Some(n) = new(p) { *p = n });
+            let old: Vec<String> = c.views.keys().filter(|k| new(Path::new(k)).is_some()).cloned().collect();
+            for k in old {
+                let v = c.views.remove(&k).unwrap();
+                c.views.insert(new(Path::new(&k)).unwrap().to_string_lossy().into_owned(), v);
+            }
+        });
+        self.refresh();
+    }
+    pub fn repaint(&self) {
+        self.tabs.borrow().iter().for_each(|t| t.repaint());
     }
     fn set_kind(self: &Rc<Self>, k: &str) {
         let t = self.tab();
@@ -521,12 +676,26 @@ impl Win {
                 set_view(&t.dir(), |v| f(v));
                 t.build(&w);
                 t.show(&w);
+                t.focus();
             }
         };
         let mut r: Vec<Row> = ["name", "modified", "type", "size"].iter().map(|k| item(if v.sort == *k { "ok" } else { "" }, tr(k), "", set(Box::new(|v| (v.sort, v.desc) = (k.to_string(), matches!(*k, "modified" | "size")))))).collect();
         r.push(Row::Sep);
         for (d, k) in [(false, "asc"), (true, "desc")] {
             r.push(item(if v.desc == d { "ok" } else { "" }, tr(k), "", set(Box::new(move |v| v.desc = d))));
+        }
+        r.push(Row::Sep);
+        r.push(item(if config::get(|c| c.dirs_first) { "ok" } else { "" }, tr("dirs_first"), "", {
+            let w = self.clone();
+            move || {
+                config::set(|c| c.dirs_first = !c.dirs_first);
+                w.tabs.borrow().iter().for_each(|t| t.show(&w));
+            }
+        }));
+        r.push(Row::Sep);
+        r.push(Row::Head(tr("group").into()));
+        for k in ["none", "day", "type"] {
+            r.push(item(if v.group == k { "ok" } else { "" }, tr(&format!("g_{k}")), "", set(Box::new(move |v| v.group = k.into()))));
         }
         menu_under(at, r);
     }
@@ -558,9 +727,7 @@ impl Win {
             let n = count("sel1", "sels", s.len());
             if s.iter().any(|e| !e.is_dir) { format!("{n}, {}", format::size(bytes)) } else { n }
         });
-        if let Some(c) = ui.act.first_child() {
-            c.set_sensitive(!s.is_empty());
-        }
+        self.update_actions();
         self.info_stop.borrow().store(true, Ordering::Relaxed);
         ui.info_scroll.set_visible(config::get(|c| c.info) && self.window.width() != 0 && self.window.width() >= 820 || config::get(|c| c.info) && self.window.width() == 0);
         if !ui.info_scroll.is_visible() {
@@ -592,14 +759,21 @@ impl Win {
         b.set_margin_top(8);
         ui.info.append(&b);
     }
+    pub fn toast_undo(self: &Rc<Self>, t: &str) {
+        self.toast(t);
+        self.ui().toast_undo.set_visible(true);
+        self.ui().toast.set_can_target(true);
+    }
     pub fn toast(self: &Rc<Self>, t: &str) {
         let ui = self.ui();
+        ui.toast_undo.set_visible(false);
+        ui.toast.set_can_target(false);
         ui.toast_text.set_text(t);
         ui.toast.set_reveal_child(true);
         let n = self.toasts.get() + 1;
         self.toasts.set(n);
         let w = Rc::downgrade(self);
-        glib::timeout_add_local_once(std::time::Duration::from_millis(3500), move || {
+        glib::timeout_add_local_once(std::time::Duration::from_millis(if ui.toast_undo.is_visible() { 7000 } else { 5000 }), move || {
             if let Some(w) = w.upgrade().filter(|w| w.toasts.get() == n) {
                 w.ui().toast.set_reveal_child(false);
             }
@@ -722,6 +896,7 @@ impl Win {
         });
     }
     pub fn open_entry(self: &Rc<Self>, e: &Entry) {
+        self.tab().slow.set(self.tab().slow.get() + 1);
         if e.is_dir {
             return self.go(&e.path);
         }
@@ -744,13 +919,6 @@ impl Win {
         }
         for e in s.iter().take(20) {
             if e.is_dir { self.new_tab(e.path.clone(), false) } else { self.open_entry(e) }
-        }
-    }
-    fn copy(self: &Rc<Self>) {
-        let p: Vec<_> = self.tab().selected().into_iter().map(|e| e.path).collect();
-        if !p.is_empty() {
-            let _ = self.window.clipboard().set_content(Some(&system::file_list(&p)));
-            self.toast(tr("copied"));
         }
     }
     fn copy_path(self: &Rc<Self>, p: &Path) {
@@ -776,6 +944,14 @@ impl Win {
             Some(a) => trn("open_with_app", format::isolate(&a.display_name())),
             None => tr("open").into(),
         };
+        if self.in_trash() {
+            return menu(at, x, y, vec![
+                item("undo", tr("restore"), "", on(|w, _| work::restore(w, w.paths()))),
+                Row::Sep,
+                item("x", tr("delete_perm"), "Delete", on(|w, _| work::delete(w, w.paths()))),
+                item_if(one, "info", tr("properties"), "Alt+Enter", on(dialogs::properties)),
+            ]);
+        }
         let mut r = vec![item(if e.is_dir { "folder" } else { "open" }, title, "Enter", on(|w, _| w.open_selected()))];
         if e.is_dir {
             if has("open_tab") {
@@ -788,12 +964,29 @@ impl Win {
             r.push(item_if(one, "open", tr("open_with"), "", on(dialogs::open_with)));
         }
         r.push(Row::Sep);
-        r.push(item("copy", tr("copy"), "Ctrl+C", on(|w, _| w.copy())));
+        r.push(item("cut", tr("cut"), "Ctrl+X", on(|w, _| work::put(w, w.paths(), true))));
+        r.push(item("copy", tr("copy"), "Ctrl+C", on(|w, _| work::put(w, w.paths(), false))));
+        if work::can_paste(&WidgetExt::display(&self.window)) {
+            r.push(item("paste", tr("paste"), "Ctrl+V", on(|w, _| work::paste(w))));
+        }
+        if has("move_to") {
+            r.push(item("mv", tr("move_to"), "", on(|w, _| work::choose(w, w.paths(), false))));
+        }
+        if has("copy_to") {
+            r.push(item("copy", tr("copy_to"), "", on(|w, _| work::choose(w, w.paths(), true))));
+        }
+        r.push(Row::Sep);
+        r.push(item_if(one, "ren", tr("rename"), "F2", on(|w, _| w.tab().rename(w))));
         if has("copy_path") {
             r.push(item_if(one, "link", tr("copy_path"), "", on(|w, e| w.copy_path(&e.path))));
         }
         if e.is_dir && has("pin") {
             r.push(item_if(one, "pin", tr("pin"), "", on(|w, e| sidebar::pin(w, &e.path))));
+        }
+        r.push(Row::Sep);
+        r.push(item("trash", tr("to_trash"), "Delete", on(|w, _| work::trash(w, w.paths()))));
+        if has("delete_perm") {
+            r.push(item("x", tr("delete_perm"), "Shift+Delete", on(|w, _| work::delete(w, w.paths()))));
         }
         if has("properties") {
             r.push(Row::Sep);
@@ -808,6 +1001,13 @@ impl Win {
             move || f(&w)
         };
         let mut r = vec![];
+        if self.in_trash() {
+            r.push(item_if(self.tab().len() > 0, "trash", tr("empty_trash"), "", on(|w| work::empty_trash(w, &w.dir()))));
+        } else {
+            r.push(item("nf", tr("new_folder"), "Ctrl+Shift+N", on(work::new_folder)));
+            r.push(item_if(work::can_paste(&WidgetExt::display(&self.window)), "paste", tr("paste"), "Ctrl+V", on(work::paste)));
+        }
+        r.push(Row::Sep);
         if has("terminal") {
             r.push(item("term", tr("terminal"), "", on(|w| w.terminal(&w.dir()))));
         }
@@ -819,6 +1019,8 @@ impl Win {
         }
         r.push(Row::Sep);
         r.push(item("ok", tr("select_all"), "Ctrl+A", on(|w| { w.tab().sel.select_all(); })));
+        r.push(item_if(work::can_undo(), "undo", tr("undo"), "Ctrl+Z", on(work::undo)));
+        r.push(item_if(work::can_redo(), "redo", tr("redo"), "Ctrl+Y", on(work::redo)));
         r.push(item("refresh", tr("refresh"), "F5", on(|w| w.tab().load(w, None))));
         r.push(item(if config::get(|c| c.hidden) { "ok" } else { "" }, tr("hidden"), "Ctrl+H", on(|w| w.toggle_hidden())));
         if has("properties") {
@@ -862,7 +1064,7 @@ impl Win {
         let w = Rc::downgrade(self);
         self.window.connect_default_width_notify(move |x| {
             if let Some(w) = w.upgrade().filter(|w| w.ui.borrow().is_some() && !w.tabs.borrow().is_empty()) {
-                let n = x.width().max(x.default_width()) < 1060;
+                let n = slimness(if x.is_maximized() { x.width() } else { x.default_width() });
                 if w.narrow.replace(n) != n {
                     w.draw_actions();
                 }
@@ -881,6 +1083,7 @@ impl Win {
     fn key(self: &Rc<Self>, key: gdk::Key, code: u32, m: gdk::ModifierType) -> bool {
         use gdk::Key as K;
         use gdk::ModifierType as M;
+        self.tab().slow.set(self.tab().slow.get() + 1);
         let (ctrl, alt, shift) = (m.contains(M::CONTROL_MASK), m.contains(M::ALT_MASK), m.contains(M::SHIFT_MASK));
         let focus = gtk::prelude::GtkWindowExt::focus(&self.window);
         let typing = focus.as_ref().is_some_and(|f| f.is::<gtk::Text>());
@@ -901,7 +1104,12 @@ impl Win {
                 (',', _) => dialogs::settings(self),
                 ('h', _) => self.toggle_hidden(),
                 ('r', _) => self.tab().load(self, None),
-                ('c', _) if !typing => self.copy(),
+                ('c', _) if !typing => work::put(self, self.paths(), false),
+                ('x', _) if !typing && !self.in_trash() => work::put(self, self.paths(), true),
+                ('v', _) if !typing && !self.in_trash() => work::paste(self),
+                ('z', true) | ('y', _) if !typing => work::redo(self),
+                ('z', _) if !typing => work::undo(self),
+                ('n', true) if !self.in_trash() => work::new_folder(self),
                 ('a', _) if !typing => { self.tab().sel.select_all(); }
                 ('1'..='9', _) => self.select_tab(c as usize - '1' as usize),
                 _ => return false,
@@ -923,6 +1131,7 @@ impl Win {
         }
         match key {
             K::F5 => self.tab().load(self, None),
+            K::Escape if typing && !focus.as_ref().is_some_and(|f| f.is_ancestor(&self.ui().search)) => return false,
             K::Escape if typing => {
                 if self.ui().search.text().is_empty() {
                     self.tab().focus();
@@ -933,7 +1142,13 @@ impl Win {
             }
             K::Down | K::Return if typing && focus.as_ref().is_some_and(|f| f.is_ancestor(&self.ui().search)) => self.tab().focus(),
             _ if typing => return false,
-            K::Escape if in_files => { self.tab().sel.unselect_all(); }
+            K::Escape if in_files => {
+                self.tab().sel.unselect_all();
+                work::drop_cut(self);
+            }
+            K::F2 if !self.in_trash() => self.tab().rename(self),
+            K::Delete | K::KP_Delete if shift => work::delete(self, self.paths()),
+            K::Delete | K::KP_Delete => work::trash(self, self.paths()),
             K::BackSpace => self.up(),
             K::Return | K::KP_Enter if in_files && self.tab().selected().len() > 1 => self.open_selected(),
             _ if in_files => match key.to_unicode() {

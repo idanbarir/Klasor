@@ -427,6 +427,15 @@ pub fn describe_entry(into: &gtk::Box, e: &Entry, big: bool, scale: i32) -> Arc<
     if let Some(p) = e.path.parent() {
         put(4, tr("location"), format::ltr(&p.to_string_lossy()));
     }
+    if let Some((from, when)) = crate::ops::Ops::user().origin(&e.path) {
+        if let Some(d) = from.parent() {
+            put(5, tr("from"), format::ltr(&d.to_string_lossy()));
+        }
+        let t = glib::DateTime::from_iso8601(&when, Some(&glib::TimeZone::local()));
+        if let Ok(t) = t {
+            put(7, tr("when"), format::date(t.to_unix(), &style, true));
+        }
+    }
     if e.is_link {
         if let Ok(t) = std::fs::read_link(&e.path) {
             put(5, tr("link_to"), format::ltr(&t.to_string_lossy()));
@@ -495,7 +504,7 @@ pub fn properties(w: &Rc<Win>, e: &Entry) {
 
 const SECTIONS: &[&str] = &["s_look", "s_files", "s_mouse", "s_menu", "s_side"];
 /// Actions of the right-click menu that can be switched off.
-pub const MENU: &[&str] = &["open_with", "open_tab", "terminal", "pin", "copy_path", "properties"];
+pub const MENU: &[&str] = &["open_with", "open_tab", "terminal", "move_to", "copy_to", "pin", "copy_path", "delete_perm", "properties"];
 
 struct Set {
     w: Rc<Win>,
@@ -689,6 +698,8 @@ impl Set {
         let gap = vbox(0);
         gap.set_size_request(-1, 12);
         self.body.append(&gap);
+        self.sw(tr("s_slow"), c.slow_rename, |c, v| c.slow_rename = v);
+        self.sw(tr("s_ask"), c.ask_trash, |c, v| c.ask_trash = v);
         let mut t = vec![("auto".to_string(), tr("s_termauto").to_string())];
         t.extend(system::terminals().into_iter().map(|(a, b)| (a.into(), b.into())));
         self.drop(tr("s_term"), &c.terminal, t, |c, v| c.terminal = v.into());

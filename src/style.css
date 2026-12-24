@@ -126,3 +126,21 @@ window.klasor.csd{border-radius:12px;}
 .klasor button.pickicon{padding:7px;border:1px solid transparent;}
 .klasor button.pickicon:hover{background:@k_hov;}
 .klasor button.pickicon.on{background:@k_sel;border-color:@k_acc;}
+.klasor .cut{opacity:.45;}
+.klasor .bt button.bad{background:@k_bad;color:@k_bg;border-color:@k_bad;}
+.klasor .bt button:disabled{opacity:.4;}
+.klasor .mi.bad{color:@k_bad;}
+.klasor .into{background:@k_sel;box-shadow:inset 0 0 0 2px @k_acc;border-radius:8px;}
+.klasor .toast button{padding:2px 8px;font-weight:700;text-decoration:underline;color:inherit;}
+.jobs{background:@k_bg;border:1px solid @k_line;border-radius:12px;padding:10px 14px;box-shadow:0 6px 20px rgba(0,0,0,.25);}
+.klasor .jobs progressbar{margin:6px 0 0;}
+.klasor .jobs button:hover{background:@k_hov;}
+.klasor .namecell entry,.klasor .lrow entry,.klasor .tile entry{background:@k_bg;border:2px solid @k_acc;border-radius:6px;min-height:22px;padding:0 5px;}
+.klasor listview.rows{background:@k_bg;color:@k_ink;padding:4px 8px 30px;}
+.klasor listview.rows>row{border-radius:8px;padding:0;border:1px solid transparent;background:none;transition:none;}
+.klasor listview.rows>row:hover{background:@k_hov;}
+.klasor listview.rows>row:selected{background:@k_sel;color:@k_ink;}
+.klasor listview.rows .lrow{padding:5px 8px;}
+.klasor listview>header{background:none;border:none;padding:0;}
+.group{padding:12px 8px 4px;}
+.group .bold{color:@k_acc;}
