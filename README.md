@@ -77,4 +77,14 @@ Each language is one file in [`locales`](locales). Copy `en.json`, translate the
 
 MIT
 
+## In place of the system's file manager
+
+Settings, *Other apps*, has three switches, all off at first:
+
+- **Folders open in Klasor**: folders opened by other apps, and "Show in folder" (`org.freedesktop.FileManager1`).
+- **Choose files in Klasor when opening and saving**: Klasor becomes the file window of xdg-desktop-portal. It runs as a separate process; if it ever stops answering it ends itself, and the app sees a cancelled question.
+- **Ask more apps to use it**: sets `GTK_USE_PORTAL=1` for the session.
+
+They write only inside your home folder, and switching them off removes what they wrote.
+
 The symbols offered for folders come from [Lucide](https://lucide.dev) (ISC and MIT licenses, see `data/symbols/LICENSE`).

@@ -151,7 +151,15 @@ pub fn content_type(e: &Entry) -> glib::GString {
     if e.is_dir {
         return "inode/directory".into();
     }
-    gio::content_type_guess(Some(&e.name), &[]).0
+    type_of_name(&e.name)
+}
+/// The type that a file name stands for. The binding always passes contents,
+/// and empty contents turn some names (*.png) into "an empty file".
+pub fn type_of_name(name: &str) -> glib::GString {
+    use glib::translate::{from_glib_full, ToGlibPtr};
+    // SAFETY: the name is copied for the call; no contents and no answer to
+    // "uncertain" are allowed by the function.
+    unsafe { from_glib_full(gio::ffi::g_content_type_guess(name.to_glib_none().0, std::ptr::null(), 0, std::ptr::null_mut())) }
 }
 pub fn default_app(e: &Entry) -> Option<gio::AppInfo> {
     let t = content_type(e);
@@ -161,6 +169,14 @@ pub fn launch(app: &gio::AppInfo, p: &[PathBuf], d: &gdk::Display) -> bool {
     let f: Vec<_> = p.iter().map(|p| glib::filename_to_uri(p, None).map(|s| s.to_string()).unwrap_or_default()).collect();
     let u: Vec<&str> = f.iter().map(|s| s.as_str()).collect();
     app.launch_uris(&u, Some(&d.app_launch_context())).is_ok()
+}
+
+/// Opens an address that Klasor cannot show with the usual file manager.
+pub fn hand_over(uri: &str) {
+    let old = crate::config::get(|c| c.files_before.clone()).unwrap_or("org.gnome.Nautilus.desktop".into());
+    if let Some(a) = gio::AppInfo::all().into_iter().find(|a| a.id().as_deref() == Some(&old)) {
+        let _ = a.launch_uris(&[uri], gio::AppLaunchContext::NONE);
+    }
 }
 
 /// Program, name shown, and how it is told where to start.
@@ -221,4 +237,14 @@ pub fn typed_path(s: &str, here: &Path) -> PathBuf {
         }
     }
     here.join(s)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn types_by_name() {
+        for (n, t) in [("a.png", "image/png"), ("a.jpg", "image/jpeg"), ("a.pdf", "application/pdf"), ("א.txt", "text/plain"), ("a.zip", "application/zip")] {
+            assert_eq!(super::type_of_name(n), t);
+        }
+    }
 }

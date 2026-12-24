@@ -6,7 +6,7 @@ use crate::i18n::{self, tr, trn};
 use crate::icons::FileIcon;
 use crate::ui::*;
 use crate::window::Win;
-use crate::{facts, format, sidebar, system, theme, thumbs};
+use crate::{desktop, facts, format, pick, sidebar, system, theme, thumbs};
 use gtk::prelude::*;
 use gtk::{gio, glib, pango};
 use std::cell::{Cell, RefCell};
@@ -62,19 +62,16 @@ pub fn new_list(w: &Rc<Win>, k: usize) {
     e.grab_focus();
 }
 pub fn add_folder(w: &Rc<Win>, k: usize) {
-    let d = gtk::FileDialog::new();
-    d.set_title(tr("choose_folder"));
-    d.set_accept_label(Some(tr("add")));
-    d.set_initial_folder(Some(&gio::File::for_path(w.dir())));
+    let mut r = pick::Request::new(pick::Kind::Open { many: true, dirs: true }, tr("choose_folder"));
+    r.accept = Some(tr("add").into());
+    r.dir = Some(w.dir());
     let win = w.clone();
-    d.select_folder(Some(&w.window), gio::Cancellable::NONE, move |r| {
-        if let Some(p) = r.ok().and_then(|f| f.path()) {
-            config::set(|c| {
-                let at = list_end(&c.side, k.min(c.side.len() - 1));
-                c.side.insert(at, Side::folder(p));
-            });
-            sidebar::fill(&win);
-        }
+    pick::ask_from(w.window.upcast_ref(), r, move |p| {
+        config::set(|c| {
+            let at = list_end(&c.side, k.min(c.side.len() - 1));
+            c.side.splice(at..at, p.into_iter().map(Side::folder));
+        });
+        sidebar::fill(&win);
     });
 }
 pub fn color(w: &Rc<Win>, k: usize) {
@@ -217,16 +214,11 @@ pub fn icon(w: &Rc<Win>, k: usize) {
     other.append(&button("", Some(tr("icon_app")), "", move || app_icon(&parent, sh.clone())));
     let parent = d.window.clone();
     other.append(&button("", Some(tr("icon_file")), "", move || {
-        let f = gtk::FileDialog::new();
-        f.set_title(tr("icon_file"));
-        let only = gtk::FileFilter::new();
-        for m in ["image/png", "image/svg+xml", "image/jpeg", "image/webp", "image/x-icon"] {
-            only.add_mime_type(m);
-        }
-        f.set_default_filter(Some(&only));
+        let mut r = pick::Request::new(pick::Kind::Open { many: false, dirs: false }, tr("icon_file"));
+        r.filters = vec![pick::Filter { name: tr("pictures").into(), rules: ["png", "svg", "jpg", "jpeg", "webp", "ico"].map(|e| (0, format!("*.{e}"))).into() }];
         let sh = show.clone();
-        f.open(Some(&parent), gio::Cancellable::NONE, move |r| {
-            if let Some(p) = r.ok().and_then(|f| f.path()).and_then(|p| config::keep_icon(&p)) {
+        pick::ask_from(&parent, r, move |p| {
+            if let Some(p) = p.first().and_then(|p| config::keep_icon(p)) {
                 sh(format!("gicon:{}", p.to_string_lossy()));
             }
         });
@@ -610,7 +602,7 @@ pub fn properties(w: &Rc<Win>, e: &Entry) {
     d.window.present();
 }
 
-const SECTIONS: &[&str] = &["s_look", "s_files", "s_mouse", "s_menu", "s_side"];
+const SECTIONS: &[&str] = &["s_look", "s_files", "s_mouse", "s_menu", "s_side", "s_apps"];
 /// Actions of the right-click menu that can be switched off.
 pub const MENU: &[&str] = &["open_with", "open_tab", "terminal", "move_to", "copy_to", "pin", "copy_path", "delete_perm", "properties"];
 
@@ -672,6 +664,7 @@ impl Set {
             "s_files" => self.files(),
             "s_mouse" => self.mouse(),
             "s_menu" => self.menu(),
+            "s_apps" => self.apps(),
             _ => self.side(),
         }
         gtk::prelude::GtkWindowExt::set_focus(&self.window, gtk::Widget::NONE);
@@ -805,6 +798,30 @@ impl Set {
         for k in ["modified", "type", "size", "details"] {
             self.sw(tr(k), c.column(k), move |c, v| { c.columns.insert(k.into(), v); });
         }
+    }
+    /// Klasor in place of the system's file manager.
+    fn apps(self: &Rc<Self>) {
+        self.body.append(&css(wrap_label(tr("a_help")), "dim"));
+        let add = |t: &str, note: &str, on: bool, able: bool, f: fn(bool) -> Result<(), String>| {
+            let w = gtk::Switch::new();
+            w.set_active(on);
+            w.set_sensitive(able);
+            let s = self.clone();
+            w.connect_active_notify(move |b| {
+                if let Err(e) = f(b.is_active()) {
+                    s.w.toast(&trn("a_failed", e));
+                }
+                s.later();
+            });
+            self.row(tr(t), &w);
+            let n = css(wrap_label(tr(note)), "dim small");
+            n.set_margin_bottom(6);
+            self.body.append(&n);
+        };
+        add("a_folders", "a_folders_note", desktop::folders_on(), true, desktop::folders);
+        let ready = desktop::picker_ready();
+        add("a_picker", if ready { "a_picker_note" } else { "a_picker_off" }, desktop::picker_on(), ready, desktop::picker);
+        add("a_more", "a_more_note", desktop::more_on(), ready && (desktop::picker_on() || desktop::more_on()), desktop::more);
     }
     fn mouse(self: &Rc<Self>) {
         let c = config::get(|c| c.clone());

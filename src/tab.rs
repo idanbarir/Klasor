@@ -279,7 +279,7 @@ impl Tab {
     pub fn show(self: &Rc<Self>, w: &Rc<Win>) {
         let v = view_of(&self.dir());
         let (hidden, first) = config::get(|c| (c.hidden, c.dirs_first));
-        let mut l: Vec<Entry> = self.all.borrow().iter().filter(|e| hidden || !e.hidden()).cloned().collect();
+        let mut l: Vec<Entry> = self.all.borrow().iter().filter(|e| (hidden || !e.hidden()) && w.pick.as_ref().is_none_or(|p| p.shows(e))).cloned().collect();
         files::group(&mut l, &v.group, &v.sort, v.desc, first, glib::DateTime::now_local().map_or(0, |d| d.to_unix()));
         files::sort(&mut l, &v.sort, v.desc, first);
         self.head_by(v.group != "none");
@@ -678,7 +678,10 @@ impl Tab {
                 d.set_icon(Some(&gtk::WidgetPaintable::new(Some(&c))), 12, 12);
             }
         });
-        cell.add_controller(d);
+        // in a window for choosing, nothing is moved by accident
+        if w.pick.is_none() {
+            cell.add_controller(d);
+        }
         let (t, l) = (Rc::downgrade(self), li.downgrade());
         crate::work::accept(w, cell, true, move || {
             let e = t.upgrade()?.item(l.upgrade()?.position())?;

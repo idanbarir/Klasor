@@ -231,6 +231,9 @@ pub fn pin(w: &Rc<Win>, p: &Path) {
 /// Accepts folders from the file list and the sidebar's own entries.
 /// Called once for every newly built sidebar.
 pub fn accept_drops(w: &Rc<Win>) {
+    if w.pick.is_some() {
+        return;
+    }
     let ui = w.ui();
     let t = gtk::DropTarget::new(glib::Type::INVALID, gdk::DragAction::COPY | gdk::DragAction::MOVE);
     t.set_types(&[gdk::FileList::static_type(), String::static_type()]);

@@ -150,3 +150,5 @@ window.klasor.csd{border-radius:12px;}
 /* with large text the list scrolls sideways before names vanish */
 .klasor .namecell{min-width:11em;}
 .klasor .lrow{min-width:17em;}
+.pickbar{background:@k_bar;border-top:1px solid @k_line;padding:10px 14px 6px;}
+.picktitle{font-weight:600;padding:0 8px;}

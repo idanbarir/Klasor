@@ -5,6 +5,7 @@ use crate::files::Entry;
 use crate::i18n::{count, rtl, tr, trn};
 use crate::icons::Glyph;
 use crate::tab::{normal_zoom, set_view, view_of, State, Tab};
+use crate::pick::{self, Kind, Pick};
 use crate::ui::*;
 use crate::ops::Ops;
 use crate::{dialogs, format, icons, keys, sidebar, system, theme, work};
@@ -51,6 +52,8 @@ enum Need {
 }
 pub struct Win {
     pub window: gtk::ApplicationWindow,
+    /// Set in a window that is there to choose files for something.
+    pub pick: Option<Pick>,
     ui: RefCell<Option<Rc<Ui>>>,
     tabs: RefCell<Vec<Rc<Tab>>>,
     on: Cell<usize>,
@@ -103,7 +106,9 @@ fn still_there(all: Vec<PathBuf>, front: usize, there: &[bool]) -> (Vec<PathBuf>
 fn tab_width(window: i32, tabs: usize) -> i32 {
     ((window - 190) / tabs.max(1) as i32 - 36).clamp(90, 176)
 }
-fn slimness(w: i32) -> u8 {
+/// `few`: the short toolbar of a window for choosing.
+fn slimness(w: i32, few: bool) -> u8 {
+    let w = if few { w + 560 } else { w };
     if w < 1130 { 2 } else if w < 1330 { 1 } else { 0 }
 }
 thread_local!(static CSS: gtk::CssProvider = gtk::CssProvider::new());
@@ -117,23 +122,53 @@ fn load_css() {
     CSS.with(|p| p.load_from_string(&theme::css()));
 }
 pub fn init(d: &gdk::Display) {
-    crate::i18n::set(&config::get(|c| c.lang.clone()));
     CSS.with(|p| gtk::style_context_add_provider_for_display(d, p, gtk::STYLE_PROVIDER_PRIORITY_USER + 1));
+    restyle();
+}
+/// Language and colours as the settings have them now.
+pub fn restyle() {
+    crate::i18n::set(&config::get(|c| c.lang.clone()));
     load_css();
 }
 
 impl Win {
-    pub fn new(app: &gtk::Application, start: Vec<PathBuf>, reopen: bool) -> Rc<Win> {
+    /// With `asked`, a folder is about to be shown in it.
+    pub fn new(app: &gtk::Application, reopen: bool, asked: bool) -> Rc<Win> {
+        let w = Self::make(app, None);
+        let (last, on) = if reopen { last_tabs() } else { (vec![], 0) };
+        last.into_iter().for_each(|p| w.new_tab(p, false));
+        if on > 0 {
+            w.on.set(on);
+            w.show_tab();
+        }
+        if !asked {
+            w.ensure_tab();
+        }
+        w
+    }
+    pub fn picker(app: &gtk::Application, p: Pick, start: PathBuf) -> Rc<Win> {
+        let w = Self::make(app, Some(p));
+        w.new_tab(start, true);
+        w
+    }
+    pub fn ensure_tab(self: &Rc<Self>) {
+        if self.tabs.borrow().is_empty() {
+            self.new_tab(glib::home_dir(), true);
+        }
+    }
+    fn make(app: &gtk::Application, pick: Option<Pick>) -> Rc<Win> {
         let window = css(gtk::ApplicationWindow::new(app), "klasor");
-        let ((a, b), max) = config::get(|c| (c.size, c.maximized));
+        let ((a, b), max) = config::get(|c| if pick.is_some() { (c.pick_size, false) } else { (c.size, c.maximized) });
         window.set_default_size(a, b);
         window.set_size_request(420, 320);
         if max {
             window.maximize();
         }
         window.set_icon_name(Some("io.github.idanbarir.Klasor"));
+        let few = pick.is_some();
         let w = Rc::new(Win {
             window,
+            pick,
             ui: RefCell::default(),
             tabs: RefCell::default(),
             on: Cell::new(0),
@@ -142,7 +177,7 @@ impl Win {
             info_stop: RefCell::default(),
             info_wait: Cell::new(false),
             quiet: Cell::new(false),
-            narrow: Cell::new(slimness(a)),
+            narrow: Cell::new(slimness(a, few)),
             jobs: css(vbox(10), "jobs"),
             closing: Cell::new(false),
             fine: Cell::new(None),
@@ -151,16 +186,6 @@ impl Win {
         w.actions();
         w.keys();
         w.build();
-        let (last, on) = if reopen { last_tabs() } else { (vec![], 0) };
-        last.into_iter().for_each(|p| w.new_tab(p, false));
-        if on > 0 {
-            w.on.set(on);
-            w.show_tab();
-        }
-        if start.is_empty() && w.tabs.borrow().is_empty() {
-            w.new_tab(glib::home_dir(), true);
-        }
-        start.into_iter().for_each(|p| w.show_folder(p));
         w.jobs.set_halign(gtk::Align::End);
         w.jobs.set_valign(gtk::Align::End);
         w.jobs.set_margin_bottom(46);
@@ -175,6 +200,13 @@ impl Win {
         });
         let me = w.clone();
         w.window.connect_close_request(move |x| {
+            if let Some(p) = &me.pick {
+                config::set(|c| c.pick_size = (x.width(), x.height()));
+                me.tabs.borrow().iter().for_each(|t| t.close());
+                me.info_stop.borrow().store(true, Ordering::Relaxed);
+                p.end(None);
+                return glib::Propagation::Proceed;
+            }
             if work::busy() && !me.closing.get() {
                 let d = Dialog::ask(&me.window, tr("busy"), tr("busy_note"));
                 d.go(tr("busy_wait"), || {});
@@ -268,6 +300,13 @@ impl Win {
         strip.append(&end);
         let handle = gtk::WindowHandle::new();
         handle.set_child(Some(&strip));
+        if let Some(p) = &self.pick {
+            row.set_visible(false);
+            plus.set_visible(false);
+            let t = css(name_label(&p.req.title), "picktitle");
+            t.set_valign(gtk::Align::Center);
+            strip.insert_child_after(&t, strip.first_child().as_ref());
+        }
         self.window.set_titlebar(Some(&handle));
 
         let nav = css(hbox(3), "nav");
@@ -352,7 +391,8 @@ impl Win {
                 grip.remove_css_class("on");
             }
             if dx != 0. {
-                config::set(|_| ());
+                let now = config::get(|c| c.side_width);
+                config::set(|c| c.side_width = now);
             }
         });
         grip.add_controller(g);
@@ -383,7 +423,9 @@ impl Win {
         });
         stat.append(&count);
         stat.append(&spacer());
-        stat.append(&label(&trn("version", env!("CARGO_PKG_VERSION"))));
+        if self.pick.is_none() {
+            stat.append(&label(&trn("version", env!("CARGO_PKG_VERSION"))));
+        }
         stat.append(&free);
         stat.append(&zoom);
 
@@ -391,6 +433,12 @@ impl Win {
         all.append(&nav);
         all.append(&act);
         all.append(&main);
+        if let Some(p) = &self.pick {
+            if let Some(b) = p.bar.parent().and_downcast::<gtk::Box>() {
+                b.remove(&p.bar);
+            }
+            all.append(&p.bar);
+        }
         all.append(&stat);
         let toast = gtk::Revealer::new();
         toast.set_transition_type(gtk::RevealerTransitionType::Crossfade);
@@ -462,7 +510,7 @@ impl Win {
         ui.fwd.set_sensitive(t.at.get() + 1 < t.hist.borrow().len());
         ui.up.set_sensitive(dir.parent().is_some());
         self.draw_crumbs(&dir);
-        self.window.set_title(Some(&system::title(&dir)));
+        self.window.set_title(Some(&self.pick.as_ref().map_or_else(|| system::title(&dir), |p| p.req.title.clone())));
         self.quiet.set(true);
         ui.zoom.set_value(view_of(&dir).zoom as f64);
         self.quiet.set(false);
@@ -476,9 +524,13 @@ impl Win {
             }
         });
     }
+    /// The window for choosing has an info panel of its own mind.
+    fn info_on(&self) -> bool {
+        config::get(|c| if self.pick.is_some() { c.pick_info } else { c.info })
+    }
     /// The width the user gave the sidebar, as far as the window has room.
     fn fit_side(&self) {
-        let info = if config::get(|c| c.info) { 270 } else { 0 };
+        let info = if self.info_on() { 270 } else { 0 };
         let room = self.window.width() - info - 300;
         let want = config::get(|c| c.side_width);
         self.ui().sidebar.set_size_request(if self.window.width() > 0 { want.min(room.max(140)) } else { want }, -1);
@@ -679,7 +731,9 @@ impl Win {
                 ui.needs.borrow_mut().push((x, n));
             }
         };
-        if self.in_trash() {
+        if self.pick.is_some() {
+            add(b("nf", tr("new_folder"), "Ctrl+Shift+N", false, work::new_folder), None);
+        } else if self.in_trash() {
             add(b("undo", tr("restore"), "", false, |w| work::restore(w, w.paths())), Some(Need::Any));
             add(b("x", tr("delete_perm"), "Delete", false, |w| work::delete(w, w.paths())), Some(Need::Any));
             add(b("trash", tr("empty_trash"), "", false, |w| work::empty_trash(w, &w.dir())), Some(Need::Full));
@@ -692,8 +746,10 @@ impl Win {
             add(b("ren", tr("rename"), "F2", false, |w| w.tab().rename(w)), Some(Need::One));
             add(b("trash", tr("delete"), "Delete", false, |w| work::trash(w, w.paths())), Some(Need::Any));
         }
-        ui.act.append(&sep("vsep"));
-        add(b("undo", tr("undo"), "Ctrl+Z", true, work::undo), Some(Need::Undo));
+        if self.pick.is_none() {
+            ui.act.append(&sep("vsep"));
+            add(b("undo", tr("undo"), "Ctrl+Z", true, work::undo), Some(Need::Undo));
+        }
         ui.act.append(&spacer());
         let s = b("sort", tr("sort"), "", false, |_| {});
         let w = self.clone();
@@ -710,15 +766,17 @@ impl Win {
         }
         ui.act.append(&sep("vsep"));
         let i = b("info", tr("info"), "", true, |w| {
-            config::set(|c| c.info = !c.info);
+            config::set(|c| if w.pick.is_some() { c.pick_info = !c.pick_info } else { c.info = !c.info });
             w.draw_actions();
             w.selection_changed();
         });
-        if config::get(|c| c.info) {
+        if self.info_on() {
             i.add_css_class("on");
         }
         ui.act.append(&i);
-        ui.act.append(&b("set", tr("settings"), "Ctrl+,", false, dialogs::settings));
+        if self.pick.is_none() {
+            ui.act.append(&b("set", tr("settings"), "Ctrl+,", false, dialogs::settings));
+        }
         self.update_actions();
     }
     pub fn update_actions(&self) {
@@ -865,8 +923,9 @@ impl Win {
             if s.iter().any(|e| !e.is_dir) { format!("{n}, {}", format::size(bytes)) } else { n }
         });
         self.update_actions();
+        pick::update(self);
         self.info_stop.borrow().store(true, Ordering::Relaxed);
-        ui.info_scroll.set_visible(config::get(|c| c.info) && self.window.width() != 0 && self.window.width() >= 820 || config::get(|c| c.info) && self.window.width() == 0);
+        ui.info_scroll.set_visible(self.info_on() && self.window.width() != 0 && self.window.width() >= 820 || self.info_on() && self.window.width() == 0);
         if !ui.info_scroll.is_visible() {
             return;
         }
@@ -918,6 +977,9 @@ impl Win {
     }
 
     fn keep_tabs(&self) {
+        if self.pick.is_some() {
+            return;
+        }
         // names that are not valid text cannot be written to the settings
         let tabs: Vec<_> = self.tabs.borrow().iter().map(|t| t.dir()).collect();
         let on = tabs.iter().take(self.on.get()).filter(|p| p.to_str().is_some()).count();
@@ -949,7 +1011,31 @@ impl Win {
             None => self.new_tab(p, true),
         }
     }
+    /// Opens the folder of these files with the files marked.
+    pub fn show_files(self: &Rc<Self>, p: Vec<PathBuf>) {
+        let mut dirs: Vec<PathBuf> = p.iter().filter_map(|p| p.parent()).map(Into::into).collect();
+        dirs.dedup();
+        for d in dirs {
+            let i = self.tabs.borrow().iter().position(|t| t.dir() == d);
+            let t = match i {
+                Some(i) => {
+                    self.select_tab(i);
+                    self.tabs.borrow()[i].clone()
+                }
+                None => {
+                    self.new_tab(d.clone(), true);
+                    self.tab()
+                }
+            };
+            t.expect(p.iter().filter(|p| p.parent() == Some(&d)).cloned().collect(), false);
+            t.load(self, None);
+        }
+    }
     pub fn new_tab(self: &Rc<Self>, p: PathBuf, front: bool) {
+        // a window for choosing has one tab only
+        if self.pick.is_some() && !self.tabs.borrow().is_empty() {
+            return self.go(&p);
+        }
         let t = Tab::new(p);
         self.ui().stack.add_child(&t.root);
         let w = Rc::downgrade(self);
@@ -1075,6 +1161,9 @@ impl Win {
         if e.is_dir {
             return self.go(&e.path);
         }
+        if self.pick.is_some() {
+            return pick::activate(self, e);
+        }
         match system::default_app(e) {
             Some(a) => {
                 if !system::launch(&a, &[e.path.clone()], &WidgetExt::display(&self.window)) {
@@ -1088,6 +1177,9 @@ impl Win {
         }
     }
     fn open_selected(self: &Rc<Self>) {
+        if self.pick.is_some() {
+            return pick::accept(self);
+        }
         let s = self.tab().selected();
         if let [e] = &s[..] {
             return self.open_entry(e);
@@ -1115,6 +1207,15 @@ impl Win {
             let (w, e) = (self.clone(), e.clone());
             move || f(&w, &e)
         };
+        if self.pick.is_some() {
+            return menu(at, x, y, vec![
+                item("ok", tr("open"), "Enter", on(|w, _| pick::accept(w))),
+                item_if(one, "ren", tr("rename"), "F2", on(|w, _| w.tab().rename(w))),
+                item_if(one && e.is_dir, "pin", tr("pin"), "", on(|w, e| sidebar::pin(w, &e.path))),
+                Row::Sep,
+                item_if(one, "info", tr("properties"), "Alt+Enter", on(dialogs::properties)),
+            ]);
+        }
         let title = match system::default_app(&e).filter(|_| one && !e.is_dir) {
             Some(a) => trn("open_with_app", format::isolate(&a.display_name())),
             None => tr("open").into(),
@@ -1175,6 +1276,15 @@ impl Win {
             let w = self.clone();
             move || f(&w)
         };
+        if self.pick.is_some() {
+            return menu(at, x, y, vec![
+                item("nf", tr("new_folder"), "Ctrl+Shift+N", on(work::new_folder)),
+                item("pin", tr("pin"), "", on(|w| sidebar::pin(w, &w.dir()))),
+                Row::Sep,
+                item("refresh", tr("refresh"), "F5", on(|w| w.tab().load(w, None))),
+                item(if config::get(|c| c.hidden) { "ok" } else { "" }, tr("hidden"), "Ctrl+H", on(|w| w.toggle_hidden())),
+            ]);
+        }
         let mut r = vec![];
         if self.in_trash() {
             r.push(item_if(self.tab().len() > 0, "trash", tr("empty_trash"), "", on(|w| work::empty_trash(w, &w.dir()))));
@@ -1239,7 +1349,7 @@ impl Win {
         let w = Rc::downgrade(self);
         self.window.connect_default_width_notify(move |x| {
             if let Some(w) = w.upgrade().filter(|w| w.ui.borrow().is_some() && !w.tabs.borrow().is_empty()) {
-                let n = slimness(if x.is_maximized() { x.width() } else { x.default_width() });
+                let n = slimness(if x.is_maximized() { x.width() } else { x.default_width() }, w.pick.is_some());
                 if w.narrow.replace(n) != n {
                     w.draw_actions();
                 }
@@ -1265,6 +1375,21 @@ impl Win {
         let focus = gtk::prelude::GtkWindowExt::focus(&self.window);
         let typing = focus.as_ref().is_some_and(|f| f.is::<gtk::Text>());
         let in_files = focus.as_ref().is_some_and(|f| f.is_ancestor(&self.tab().root));
+        if let Some(p) = &self.pick {
+            let in_bar = focus.as_ref().is_some_and(|f| f.is_ancestor(&p.bar));
+            if key == K::Escape && (!typing || in_bar) {
+                self.window.close();
+                return true;
+            }
+            // nothing is deleted, moved or opened aside from here
+            let c = keys::letter(key, code);
+            if ctrl && !alt && (matches!(c, Some('t' | ',' | '1'..='9')) || !typing && matches!(c, Some('x' | 'v' | 'z' | 'y')) || !typing && c == Some('a') && !matches!(p.req.kind, Kind::Open { many: true, .. })) {
+                return true;
+            }
+            if !typing && matches!(key, K::Delete | K::KP_Delete) {
+                return true;
+            }
+        }
         if ctrl && !alt {
             if key == K::Tab || key == K::ISO_Left_Tab {
                 let n = self.tabs.borrow().len();

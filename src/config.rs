@@ -3,7 +3,7 @@
 
 use gtk::glib;
 use serde::{Deserialize, Serialize};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -91,6 +91,12 @@ pub struct Config {
     pub maximized: bool,
     pub keep_tabs: bool,
     pub side_width: i32,
+    /// Where the file window was last, and its size.
+    pub pick_dir: Option<PathBuf>,
+    pub pick_size: (i32, i32),
+    pub pick_info: bool,
+    /// The app that opened folders before Klasor did.
+    pub files_before: Option<String>,
     /// The open tabs, and which of them is in front.
     pub tabs: Vec<PathBuf>,
     pub tab: usize,
@@ -126,6 +132,10 @@ impl Default for Config {
             maximized: false,
             keep_tabs: true,
             side_width: SIDE_WIDTH,
+            pick_dir: None,
+            pick_size: (1000, 680),
+            pick_info: false,
+            files_before: None,
             tabs: vec![],
             tab: 0,
         }
@@ -168,7 +178,25 @@ pub fn move_entry(s: &mut Vec<Side>, k: usize, at: usize) {
     s.insert(if at > k { at - 1 } else { at }, x);
 }
 
-thread_local!(static CFG: RefCell<Config> = RefCell::new(load()));
+thread_local! {
+    static CFG: RefCell<Config> = RefCell::new(load());
+    static SEEN: Cell<Stamp> = Cell::new(stamp());
+}
+type Stamp = Option<(std::time::SystemTime, u64, u64)>;
+fn stamp() -> Stamp {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::metadata(file()).ok()?;
+    Some((m.modified().ok()?, m.len(), m.ino()))
+}
+/// Reads the settings again if another Klasor process has written them.
+pub fn refresh() {
+    // the first use loads them anyway
+    CFG.with(|_| ());
+    let now = stamp();
+    if now.is_some() && SEEN.replace(now) != now {
+        CFG.set(load());
+    }
+}
 
 fn file() -> PathBuf {
     glib::user_config_dir().join("klasor").join("settings.json")
@@ -186,8 +214,10 @@ pub fn get<R>(f: impl FnOnce(&Config) -> R) -> R {
     CFG.with_borrow(f)
 }
 pub fn set<R>(f: impl FnOnce(&mut Config) -> R) -> R {
+    refresh();
     let r = CFG.with_borrow_mut(f);
     save();
+    SEEN.set(stamp());
     r
 }
 /// A change that is still going on; `set` writes it down when it ends.

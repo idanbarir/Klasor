@@ -9,7 +9,8 @@ use crate::system;
 use crate::ui::*;
 use crate::window::Win;
 use gtk::prelude::*;
-use gtk::{gdk, gio, glib};
+use crate::pick;
+use gtk::{gdk, glib};
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -440,16 +441,11 @@ fn transfer_now(w: &Rc<Win>, src: Vec<PathBuf>, dir: PathBuf, copy: bool, replac
     });
 }
 pub fn choose(w: &Rc<Win>, src: Vec<PathBuf>, copy: bool) {
-    let d = gtk::FileDialog::new();
-    d.set_title(tr(if copy { "copy_title" } else { "move_title" }));
-    d.set_accept_label(Some(tr(if copy { "copy" } else { "move_btn" })));
-    d.set_initial_folder(Some(&gio::File::for_path(w.dir())));
+    let mut r = pick::Request::new(pick::Kind::Open { many: false, dirs: true }, tr(if copy { "copy_title" } else { "move_title" }));
+    r.accept = Some(tr(if copy { "copy" } else { "move_btn" }).into());
+    r.dir = Some(w.dir());
     let win = w.clone();
-    d.select_folder(Some(&w.window), gio::Cancellable::NONE, move |r| {
-        if let Some(p) = r.ok().and_then(|f| f.path()) {
-            transfer(&win, src, p, copy);
-        }
-    });
+    pick::ask_from(w.window.upcast_ref(), r, move |p| if let Some(p) = p.into_iter().next() { transfer(&win, src, p, copy) });
 }
 
 pub fn new_folder(w: &Rc<Win>) {
@@ -621,6 +617,9 @@ pub fn fits(src: &[PathBuf], dir: &Path) -> bool {
 }
 /// Lets files be dropped on `x`, into the folder that `dest` names.
 pub fn accept(w: &Rc<Win>, x: &impl IsA<gtk::Widget>, mark: bool, dest: impl Fn() -> Option<PathBuf> + Clone + 'static) {
+    if w.pick.is_some() {
+        return;
+    }
     let t = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY | gdk::DragAction::MOVE);
     t.set_preload(true);
     let d = dest.clone();

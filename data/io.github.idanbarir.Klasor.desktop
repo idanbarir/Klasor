@@ -8,6 +8,7 @@ Comment[he]=עיון בקבצים ופתיחתם
 Exec=klasor %U
 Icon=io.github.idanbarir.Klasor
 Terminal=false
+MimeType=inode/directory;
 Categories=GTK;System;FileTools;FileManager;
 Keywords=files;folder;explorer;manager;קבצים;תיקיות;
 StartupNotify=true
