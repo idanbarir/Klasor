@@ -955,8 +955,28 @@ pub fn properties(w: &Rc<Win>, e: &Entry) {
     if let Ok(m) = std::fs::metadata(&e.path) {
         let mode = m.permissions().mode();
         let g = facts(&[(tr("owner").into(), system::owner(m.uid())), (tr("permissions").into(), format::ltr(&format!("{} ({:o})", format::mode(mode), mode & 0o777)))]);
-        g.set_margin_top(8);
-        d.body.append(&g);
+        g.set_hexpand(true);
+        let line = hbox(10);
+        line.set_margin_top(8);
+        line.append(&g);
+        d.body.append(&line);
+        // SAFETY: only asks who runs this program.
+        let mine = m.uid() == unsafe { libc::getuid() };
+        // a link is asked about where it leads
+        let real = e.path.canonicalize().unwrap_or(e.path.clone());
+        if !system::is_far(&real) && crate::ops::Ops::user().risk(&real) != crate::ops::Risk::Never {
+            if mine {
+                let (w, dw, is_dir) = (w.clone(), d.window.clone(), m.is_dir());
+                let b = css(button("", Some(tr("pm_change")), "", move || {
+                    dw.close();
+                    access(&w, real.clone(), mode, is_dir)
+                }), "seg");
+                b.set_valign(gtk::Align::End);
+                line.append(&b);
+            } else {
+                d.body.append(&css(wrap_label(tr("pm_not_mine")), "dim small"));
+            }
+        }
     }
     d.window.connect_close_request(move |_| {
         stop.store(true, Ordering::Relaxed);
@@ -970,12 +990,69 @@ pub fn properties(w: &Rc<Win>, e: &Entry) {
             open_with(&w, &e)
         }));
     }
+    // a moment for the facts to arrive, so that the window opens in its full height
+    glib::timeout_add_local_once(std::time::Duration::from_millis(90), move || d.window.present());
+}
+
+/// Who may read and change it, and whether it runs as a program.
+fn access(w: &Rc<Win>, p: std::path::PathBuf, mode: u32, is_dir: bool) {
+    let d = Dialog::new(&w.window, tr("permissions"), 460);
+    d.body.append(&css(name_label(&format::isolate(&p.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned()))), "bold"));
+    let g = gtk::Grid::new();
+    g.set_row_spacing(8);
+    g.set_column_spacing(14);
+    g.set_margin_top(6);
+    let now = move |i: usize| match mode >> (6 - i * 3) & 6 { 6 => 2, 4 => 1, _ => 0 };
+    let all: Vec<gtk::DropDown> = ["pm_owner", "pm_group", "pm_others"].iter().enumerate().map(|(i, k)| {
+        let l = css(label(tr(k)), "dim");
+        g.attach(&l, 0, i as i32, 1, 1);
+        // whoever owns it keeps at least the right to read it
+        let opts: &[&str] = &[tr("pm_none"), tr("pm_read"), tr("pm_write")][usize::from(i == 0 && now(0) > 0)..];
+        let c = gtk::DropDown::from_strings(opts);
+        c.set_selected((now(i) - (3 - opts.len())) as u32);
+        c.set_hexpand(true);
+        describe(&c, tr(k));
+        g.attach(&c, 1, i as i32, 1, 1);
+        c
+    }).collect();
+    let extra = gtk::CheckButton::with_label(tr(if is_dir { "pm_deep" } else { "pm_run" }));
+    extra.set_active(!is_dir && mode & 0o100 != 0);
+    g.attach(&extra, 0, 3, 2, 1);
+    d.body.append(&g);
+    let get = {
+        let (all, extra) = (all.clone(), extra.clone());
+        move || {
+            let new: Vec<usize> = all.iter().map(|c| c.selected() as usize + 3 - c.model().map_or(3, |m| m.n_items() as usize)).collect();
+            let deep = is_dir && extra.is_active();
+            let mut g = crate::ops::Grant::default();
+            for i in 0..3 {
+                // for what is inside, all three count
+                g.who[i] = (deep || new[i] != now(i)).then_some(new[i] as u8);
+            }
+            g.run = (!is_dir && extra.is_active() != (mode & 0o100 != 0)).then(|| extra.is_active());
+            (g, deep)
+        }
+    };
+    let (w, get2) = (w.clone(), get.clone());
+    d.go(tr("save"), move || {
+        let (g, deep) = get2();
+        crate::work::set_modes(&w, p.clone(), g, deep, |_| {});
+    });
+    let save = d.buttons.last_child().unwrap();
+    d.cancel();
+    save.set_sensitive(false);
+    let changed = move || save.set_sensitive(get() != Default::default());
+    for c in &all {
+        let f = changed.clone();
+        c.connect_selected_notify(move |_| f());
+    }
+    extra.connect_toggled(move |_| changed());
     d.window.present();
 }
 
-const SECTIONS: &[&str] = &["s_look", "s_files", "s_mouse", "s_menu", "s_side", "s_apps", "s_keys", "s_about"];
+const SECTIONS: &[&str] = &["s_look", "s_files", "s_mouse", "s_menu", "s_own", "s_side", "s_apps", "s_keys", "s_about"];
 /// Actions of the right-click menu that can be switched off.
-pub const MENU: &[&str] = &["look", "open_with", "open_tab", "open_side", "space", "terminal", "move_to", "copy_to", "extract", "compress", "pin", "copy_path", "delete_perm", "properties"];
+pub const MENU: &[&str] = &["look", "run", "open_with", "open_tab", "open_side", "space", "terminal", "move_to", "copy_to", "extract", "compress", "pin", "copy_path", "delete_perm", "properties"];
 
 struct Set {
     w: Rc<Win>,
@@ -1037,6 +1114,7 @@ impl Set {
             "s_files" => self.files(),
             "s_mouse" => self.mouse(),
             "s_menu" => self.menu(),
+            "s_own" => self.own(),
             "s_apps" => self.apps(),
             "s_keys" => self.keys(),
             "s_about" => self.about(),
@@ -1281,6 +1359,63 @@ impl Set {
         for k in MENU {
             self.sw(tr(k), c.menu_has(k), move |c, v| { c.menu.insert(k.to_string(), v); });
         }
+    }
+    fn own(self: &Rc<Self>) {
+        let what = wrap_label(tr("ow_what"));
+        what.set_margin_bottom(10);
+        self.body.append(&what);
+        let all = config::get(|c| c.own.clone());
+        let n = all.len();
+        for (i, o) in all.into_iter().enumerate() {
+            let h = css(hbox(6), "setrow");
+            let ic = crate::icons::Glyph::new(&o.icon);
+            ic.set_margin_end(6);
+            h.append(&ic);
+            let v = vbox(1);
+            v.set_hexpand(true);
+            v.append(&name_label(&o.name));
+            let cmd = css(name_label(&format::ltr(&o.run)), "dim small");
+            cmd.set_ellipsize(pango::EllipsizeMode::End);
+            cmd.set_max_width_chars(46);
+            cmd.set_halign(gtk::Align::Start);
+            v.append(&cmd);
+            h.append(&v);
+            for (icon, tip, by) in [("up", "ow_up", -1), ("down", "ow_down", 1)] {
+                let s = self.clone();
+                let b = button(icon, None, tr(tip), move || s.change(|c| crate::own::shift(&mut c.own, i, by)));
+                b.set_sensitive(if by < 0 { i > 0 } else { i + 1 < n });
+                h.append(&b);
+            }
+            let (s, o2) = (self.clone(), o.clone());
+            h.append(&button("ren", None, tr("ow_edit"), move || {
+                let s2 = s.clone();
+                crate::own::edit(&s.window, Some(i), o2.clone(), move || s2.later())
+            }));
+            let (s, name) = (self.clone(), format::isolate(&o.name));
+            h.append(&button("trash", None, tr("ow_remove"), move || {
+                let d = Dialog::ask(&s.window, tr("ow_remove"), &trn("ow_remove_note", &name));
+                let s = s.clone();
+                d.go(tr("cancel"), || {});
+                d.button(tr("ow_remove"), "bad", move || s.change(|c| if i < c.own.len() { c.own.remove(i); }));
+                d.window.present();
+            }));
+            let w = gtk::Switch::new();
+            w.set_active(!o.off);
+            w.set_valign(gtk::Align::Center);
+            w.set_margin_start(6);
+            describe(&w, &o.name);
+            w.connect_active_notify(move |w| config::set(|c| if let Some(o) = c.own.get_mut(i) { o.off = !w.is_active() }));
+            h.append(&w);
+            self.body.append(&h);
+        }
+        let h = css(hbox(0), "bt");
+        h.set_margin_top(16);
+        let (s, h2) = (self.clone(), h.downgrade());
+        h.append(&button("plus", Some(tr("ow_add")), "", move || if let Some(b) = h2.upgrade().and_then(|h| h.first_child()) {
+            let s2 = s.clone();
+            crate::own::add_menu(&b, &s.window, move || s2.later());
+        }));
+        self.body.append(&h);
     }
     fn side(self: &Rc<Self>) {
         self.heading(tr("s_places"));

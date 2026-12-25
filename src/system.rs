@@ -288,23 +288,31 @@ pub fn hand_over(uri: &str) {
 }
 
 /// Program, name shown, and how it is told where to start.
-const TERMINALS: &[(&str, &str, &[&str])] = &[
-    ("gnome-terminal", "GNOME Terminal", &["--working-directory={}"]),
-    ("ptyxis", "Ptyxis", &["--new-window", "--working-directory={}"]),
-    ("kgx", "Console", &["--working-directory={}"]),
-    ("ghostty", "Ghostty", &["--working-directory={}"]),
-    ("konsole", "Konsole", &["--workdir", "{}"]),
-    ("tilix", "Tilix", &["--working-directory={}"]),
-    ("kitty", "Kitty", &["--directory={}"]),
-    ("alacritty", "Alacritty", &["--working-directory", "{}"]),
-    ("xfce4-terminal", "Xfce Terminal", &["--working-directory={}"]),
-    ("wezterm", "WezTerm", &["start", "--cwd", "{}"]),
-    ("x-terminal-emulator", "Terminal", &[]),
+/// The last is what stands before a command to run in it.
+const TERMINALS: &[(&str, &str, &[&str], &[&str])] = &[
+    ("gnome-terminal", "GNOME Terminal", &["--working-directory={}"], &["--"]),
+    ("ptyxis", "Ptyxis", &["--new-window", "--working-directory={}"], &["--"]),
+    ("kgx", "Console", &["--working-directory={}"], &["-e"]),
+    ("ghostty", "Ghostty", &["--working-directory={}"], &["-e"]),
+    ("konsole", "Konsole", &["--workdir", "{}"], &["-e"]),
+    ("tilix", "Tilix", &["--working-directory={}"], &["-e"]),
+    ("kitty", "Kitty", &["--directory={}"], &[]),
+    ("alacritty", "Alacritty", &["--working-directory", "{}"], &["-e"]),
+    ("xfce4-terminal", "Xfce Terminal", &["--working-directory={}"], &["-x"]),
+    ("wezterm", "WezTerm", &["start", "--cwd", "{}"], &["--"]),
+    ("x-terminal-emulator", "Terminal", &[], &["-e"]),
 ];
 pub fn terminals() -> Vec<(&'static str, &'static str)> {
     TERMINALS.iter().filter(|t| glib::find_program_in_path(t.0).is_some()).map(|t| (t.0, t.1)).collect()
 }
 pub fn terminal(dir: &Path, want: &str) -> bool {
+    terminal_with(dir, want, None)
+}
+/// Runs a text for the shell in a terminal.
+pub fn terminal_run(dir: &Path, want: &str, text: &std::ffi::OsStr) -> bool {
+    terminal_with(dir, want, Some(text))
+}
+fn terminal_with(dir: &Path, want: &str, text: Option<&std::ffi::OsStr>) -> bool {
     let have = terminals();
     let Some(id) = have.iter().find(|t| t.0 == want).or(have.first()).map(|t| t.0) else { return false };
     let t = TERMINALS.iter().find(|t| t.0 == id).unwrap();
@@ -319,6 +327,9 @@ pub fn terminal(dir: &Path, want: &str) -> bool {
             }
             None => c.arg(a),
         };
+    }
+    if let Some(s) = text {
+        c.args(t.3).args(["sh", "-c"]).arg(s);
     }
     match c.current_dir(dir).spawn() {
         Ok(mut ch) => {

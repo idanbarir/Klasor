@@ -1570,6 +1570,9 @@ impl Win {
                 _ => return work::extract_open(self, e.path.clone()),
             }
         }
+        if e.ext() == "appimage" && !system::is_far(&e.path) {
+            return if crate::own::runs(e).is_some() { crate::own::start(self, &e.path) } else { crate::own::allow(self, &e.path) };
+        }
         self.launch(e);
     }
     pub fn launch(self: &Rc<Self>, e: &Entry) {
@@ -1653,6 +1656,9 @@ impl Win {
         if has("look") {
             r.push(item("eye", tr("look"), "Space", on(|w, _| { crate::look::open(w); })));
         }
+        if one && has("run") && crate::own::runs(&e).is_some() {
+            r.push(item("l/play", tr("run"), "", on(|w, e| crate::own::start(w, &e.path))));
+        }
         if e.found_in.is_some() {
             r.push(item("l/folder-search", tr("show_in"), "", on(|w, _| w.show_files(w.paths()))));
         }
@@ -1704,6 +1710,7 @@ impl Win {
         if has("compress") {
             r.push(item("box", tr("compress"), "", on(|w, _| dialogs::compress(w, w.paths()))));
         }
+        r.extend(crate::own::rows(self, at, x, y, &s, false));
         r.push(Row::Sep);
         r.push(item("ren", tr(if one { "rename" } else { "rename_many" }), "F2", on(|w, _| w.tab().rename(w))));
         if has("copy_path") {
@@ -1784,6 +1791,9 @@ impl Win {
         }
         if has("pin") {
             r.push(item("pin", tr("pin"), "", on(|w| sidebar::pin(w, &w.dir()))));
+        }
+        if !self.in_trash() {
+            r.extend(crate::own::rows(self, at, x, y, &[Entry::new(self.dir())], true));
         }
         r.push(Row::Sep);
         r.push(item("ok", tr("select_all"), "Ctrl+A", on(|w| { w.tab().sel.select_all(); })));

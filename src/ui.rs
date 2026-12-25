@@ -82,15 +82,15 @@ pub fn on_click(w: &impl IsA<gtk::Widget>, btn: u32, f: impl Fn(&gtk::GestureCli
 
 pub type Act = Rc<dyn Fn()>;
 pub enum Row {
-    Do { icon: &'static str, text: String, key: &'static str, on: bool, act: Act },
+    Do { icon: String, text: String, key: &'static str, on: bool, act: Act },
     Sep,
     Head(String),
 }
 pub fn item(icon: &'static str, text: impl Into<String>, key: &'static str, act: impl Fn() + 'static) -> Row {
-    Row::Do { icon, text: text.into(), key, on: true, act: Rc::new(act) }
+    Row::Do { icon: icon.into(), text: text.into(), key, on: true, act: Rc::new(act) }
 }
 pub fn item_if(on: bool, icon: &'static str, text: impl Into<String>, key: &'static str, act: impl Fn() + 'static) -> Row {
-    Row::Do { icon, text: text.into(), key, on, act: Rc::new(act) }
+    Row::Do { icon: icon.into(), text: text.into(), key, on, act: Rc::new(act) }
 }
 /// Shows a menu at a point of `at`.
 pub fn menu(at: &impl IsA<gtk::Widget>, x: f64, y: f64, rows: Vec<Row>) {
@@ -124,7 +124,7 @@ pub fn menu(at: &impl IsA<gtk::Widget>, x: f64, y: f64, rows: Vec<Row>) {
                 last_sep = false;
                 let h = hbox(10);
                 if icons || icon == "ok" {
-                    h.append(&Glyph::new(icon));
+                    h.append(&Glyph::new(&icon));
                 }
                 let l = label(&text);
                 l.set_hexpand(true);

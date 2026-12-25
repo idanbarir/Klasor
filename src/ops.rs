@@ -37,6 +37,36 @@ pub enum Step {
     Made { path: PathBuf },
     /// `file` is where it lies in the trash.
     Trashed { from: PathBuf, file: PathBuf },
+    /// Who may do what with it.
+    Mode { path: PathBuf, was: u32, now: u32 },
+}
+/// What is to change in who may do what. None stays as it is.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Grant {
+    /// For the owner, the group and all others: 0 nothing, 1 read, 2 also change.
+    pub who: [Option<u8>; 3],
+    /// May it run as a program? Only for files.
+    pub run: Option<bool>,
+}
+impl Grant {
+    /// The new mode of a file or folder that has `mode` now.
+    pub fn on(&self, mode: u32, is_dir: bool) -> u32 {
+        let mut m = mode;
+        for (g, shift) in self.who.iter().zip([6, 3, 0]) {
+            let Some(g) = g else { continue };
+            let read = if *g > 0 { 4 } else { 0 };
+            let write = if *g > 1 { 2 } else { 0 };
+            // a folder that can be read can be entered
+            let run = if *g == 0 { 0 } else if is_dir { 1 } else { m >> shift & 1 };
+            m = m & !(7 << shift) | (read | write | run) << shift;
+        }
+        match self.run.filter(|_| !is_dir) {
+            // whoever may read it
+            Some(true) => m | m >> 2 & 0o111,
+            Some(false) => m & !0o111,
+            None => m,
+        }
+    }
 }
 #[derive(Debug)]
 pub enum Fault {
@@ -58,6 +88,10 @@ pub enum Fault {
     Archive(String),
     /// A name that leads out of its archive.
     Outside,
+    /// The drive does not keep who may do what.
+    NoModes,
+    /// What a command of the user's own said when it failed.
+    Command(String),
 }
 impl From<io::Error> for Fault {
     fn from(e: io::Error) -> Self {
@@ -914,6 +948,52 @@ impl Ops {
         Ok(s)
     }
 
+    /// Changes who may do what with `p`, and with all that is in it if `deep`.
+    /// Links are left alone, and so are other drives connected inside.
+    pub fn grant(&self, p: &Path, g: &Grant, deep: bool, job: &Job, steps: &mut Vec<Step>) -> Vec<(PathBuf, Fault)> {
+        let mut bad = vec![];
+        let r = job.check().and_then(|_| self.allow(p)).and_then(|_| {
+            let m = p.symlink_metadata()?;
+            if m.is_symlink() {
+                return Ok(None);
+            }
+            let was = m.mode() & 0o7777;
+            steps.extend(self.set_mode(p, was, g.on(was, m.is_dir()))?);
+            Ok((deep && m.is_dir()).then_some(m.dev()))
+        });
+        let dev = match r {
+            Ok(Some(d)) => d,
+            Ok(None) => return bad,
+            Err(e) => return vec![(p.into(), e)],
+        };
+        match fs::read_dir(p) {
+            Ok(d) => {
+                // running is for the one file that was meant
+                let inner = Grant { run: None, ..*g };
+                for x in d.flatten().filter(|x| x.metadata().is_ok_and(|m| m.dev() == dev)) {
+                    bad.extend(self.grant(&x.path(), &inner, true, job, steps));
+                    if job.stop.load(Ordering::Relaxed) {
+                        break;
+                    }
+                }
+            }
+            Err(e) => bad.push((p.into(), e.into())),
+        }
+        bad
+    }
+    fn set_mode(&self, p: &Path, was: u32, now: u32) -> Res<Option<Step>> {
+        self.allow(p)?;
+        if was == now {
+            return Ok(None);
+        }
+        fs::set_permissions(p, fs::Permissions::from_mode(now))?;
+        // some drives agree and change nothing
+        if p.symlink_metadata()?.mode() & 0o777 != now & 0o777 {
+            return Err(Fault::NoModes);
+        }
+        Ok(Some(Step::Mode { path: p.into(), was, now }))
+    }
+
     /// Takes back steps, last first. Returns what takes the undo back in
     /// turn, and what could not be undone.
     pub fn undo(&self, steps: &[Step], job: &Job) -> (Vec<Step>, Vec<(PathBuf, Fault)>) {
@@ -923,6 +1003,7 @@ impl Ops {
                 Step::Moved { from, to } => (to, self.back(to, from, job)),
                 // possibly changed since it was made, so it is not destroyed
                 Step::Made { path } => (path, self.trash(path)),
+                Step::Mode { path, was, now } => (path, self.set_mode(path, *now, *was).map(|_| Step::Mode { path: path.clone(), was: *now, now: *was })),
                 Step::Trashed { from, file } => (from, self.restore(file, job).map(|s| match s {
                     Step::Moved { to, .. } => Step::Made { path: to },
                     s => s,
@@ -986,6 +1067,40 @@ mod tests {
             fs::read_dir(self.o.trash.join("info")).map_or(0, |d| d.count())
         }
     }
+    #[test]
+    fn who_may_do_what() {
+        let g = |who, run| Grant { who, run };
+        let own = [Some(2), Some(1), Some(0)];
+        assert_eq!(g(own, None).on(0o777, false), 0o750);
+        assert_eq!(g(own, None).on(0o600, false), 0o640);
+        assert_eq!(g(own, None).on(0o4600, true), 0o4750);
+        assert_eq!(g([None; 3], Some(true)).on(0o640, false), 0o750);
+        assert_eq!(g([None; 3], Some(false)).on(0o755, false), 0o644);
+        assert_eq!(g([None; 3], Some(true)).on(0o600, true), 0o600);
+
+        let t = T::new();
+        t.put("d/in/a.txt", "x");
+        let run = t.put("d/run.sh", "x");
+        fs::set_permissions(&run, fs::Permissions::from_mode(0o755)).unwrap();
+        let out = t.put("out.txt", "x");
+        std::os::unix::fs::symlink(&out, t.p("d/link")).unwrap();
+        let mode = |s: &str| t.p(s).metadata().unwrap().mode() & 0o777;
+        let before = (all(&t.p("d")), mode("d"), mode("out.txt"));
+        let job = Job { stop: &AtomicBool::new(false), bytes: &|_| {} };
+        let mut steps = vec![];
+        assert!(t.o.grant(&t.p("d"), &g([Some(2), Some(0), Some(0)], None), true, &job, &mut steps).is_empty());
+        assert_eq!(["d", "d/in", "d/in/a.txt", "d/run.sh"].map(mode), [0o700, 0o700, 0o600, 0o700]);
+        // a link does not lead the change out
+        assert_eq!(mode("out.txt"), before.2);
+        let (again, bad) = t.o.undo(&steps, &job);
+        assert!(bad.is_empty());
+        assert_eq!((all(&t.p("d")), mode("d"), mode("out.txt")), before);
+        assert!(t.o.undo(&again, &job).1.is_empty());
+        assert_eq!(mode("d"), 0o700);
+        let home = t.o.home.clone();
+        assert!(matches!(&t.o.grant(&home, &g(own, None), true, &job, &mut vec![])[..], [(_, Fault::Protected)]));
+        assert!(matches!(&t.o.grant(Path::new("/etc/hosts"), &g(own, None), false, &job, &mut vec![])[..], [(_, Fault::Protected)]));
+    }
     /// Everything below a folder: names, contents, links, modes and times.
     fn all(p: &Path) -> BTreeMap<PathBuf, String> {
         fn go(p: &Path, b: &Path, o: &mut BTreeMap<PathBuf, String>) {
@@ -1012,7 +1127,7 @@ mod tests {
     }
     fn at(s: &Step) -> &Path {
         match s {
-            Step::Made { path } => path,
+            Step::Made { path } | Step::Mode { path, .. } => path,
             Step::Moved { to, .. } => to,
             Step::Trashed { file, .. } => file,
         }

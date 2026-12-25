@@ -85,6 +85,8 @@ fn why(f: &Fault) -> String {
         Fault::Archive(m) if !m.is_empty() => return format!("{} ({})", tr("f_archive"), format::ltr(m)),
         Fault::Archive(_) => "f_archive",
         Fault::Outside => "f_outside",
+        Fault::NoModes => "f_modes",
+        Fault::Command(m) => return format!("\n{}", format::isolate(m)),
         Fault::Io(e) => match e.kind() {
             PermissionDenied => "f_denied",
             NotFound => "f_gone",
@@ -97,6 +99,9 @@ fn why(f: &Fault) -> String {
     .into()
 }
 fn complain(w: &Rc<Win>, bad: &Bad) {
+    complain_as(w, tr("failed"), bad)
+}
+fn complain_as(w: &Rc<Win>, title: &str, bad: &Bad) {
     let real: Vec<_> = bad.iter().filter(|b| !matches!(b.1, Fault::Stopped)).collect();
     if real.is_empty() {
         if !bad.is_empty() {
@@ -104,7 +109,7 @@ fn complain(w: &Rc<Win>, bad: &Bad) {
         }
         return;
     }
-    let d = Dialog::new(&w.window, tr("failed"), 480);
+    let d = Dialog::new(&w.window, title, 480);
     for (p, f) in real.iter().take(8) {
         let l = wrap_label(&format!("{}: {}", format::isolate(&short(p)), why(f)));
         l.set_width_chars(36);
@@ -119,7 +124,7 @@ fn complain(w: &Rc<Win>, bad: &Bad) {
 
 /// Runs `f` on a thread of its own, with a progress line that can stop it.
 /// `total` counts the bytes to expect, or gives 0 when that is unknown.
-fn run(
+pub fn run(
     w: &Rc<Win>,
     title: String,
     total: impl FnOnce(&AtomicBool) -> u64 + Send + 'static,
@@ -825,6 +830,39 @@ pub fn rename_all(w: &Rc<Win>, v: Vec<(PathBuf, String)>) {
             w.select_in(&w.dir(), to);
             w.toast_undo(&trn("done_renames", r.steps.len()));
             remember(r.steps);
+        });
+    });
+}
+
+/// After an action of the user's own: what it made can be taken back.
+pub fn own_done(w: &Rc<Win>, name: &str, dir: &Path, r: Report) {
+    let new: Vec<PathBuf> = r.steps.iter().filter_map(|s| match s { Step::Made { path } if path.parent() == Some(dir) => Some(path.clone()), _ => None }).collect();
+    if !new.is_empty() {
+        w.select_in(dir, new);
+    }
+    if r.bad.is_empty() {
+        let t = trn("ow_done", format::isolate(name));
+        if r.steps.is_empty() { w.toast(&t) } else { w.toast_undo(&t) }
+    } else {
+        complain_as(w, &trn("ow_failed", format::isolate(name)), &r.bad);
+    }
+    remember(r.steps);
+}
+/// Changes who may do what, and then goes on.
+pub fn set_modes(w: &Rc<Win>, p: PathBuf, g: ops::Grant, deep: bool, then: impl Fn(&Rc<Win>) + Clone + 'static) {
+    careful(w, &[p.clone()], move |w| {
+        let (p, then) = (p.clone(), then.clone());
+        run(w, tr("work_other").into(), |_| 0, move |o, j, _| {
+            let mut steps = vec![];
+            let bad = o.grant(&p, &g, deep, j, &mut steps);
+            Report { steps, bad }
+        }, move |w, r| {
+            let fine = r.bad.is_empty();
+            if fine { w.toast_undo(tr("pm_done")) } else { complain(w, &r.bad) }
+            remember(r.steps);
+            if fine {
+                then(w);
+            }
         });
     });
 }

@@ -73,6 +73,30 @@ pub struct Server {
     pub path: Option<PathBuf>,
 }
 
+/// An action of the user's own in the right-click menu; own.rs knows the rest.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
+#[serde(default)]
+pub struct Own {
+    pub name: String,
+    /// The command, with {file} and the like in it.
+    pub run: String,
+    pub icon: String,
+    /// What it is for: "any", "files", "dirs", "here" for the open folder, a
+    /// kind of file like "k_image", or "ends" for the endings below.
+    pub on: String,
+    pub ends: String,
+    /// "wait" for its end, "open" an app and forget it, or "term" for a terminal.
+    pub how: String,
+    /// Ask before running it.
+    pub ask: bool,
+    pub off: bool,
+}
+impl Default for Own {
+    fn default() -> Self {
+        Own { name: String::new(), run: String::new(), icon: "l/zap".into(), on: "any".into(), ends: String::new(), how: "wait".into(), ask: false, off: false }
+    }
+}
+
 pub const SIDE_WIDTH: i32 = 206;
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
@@ -138,6 +162,7 @@ pub struct Config {
     /// Quick look: play at once, and write a photo's details under it.
     pub look_play: bool,
     pub look_facts: bool,
+    pub own: Vec<Own>,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -189,6 +214,7 @@ impl Default for Config {
             server_button: true,
             look_play: true,
             look_facts: true,
+            own: vec![],
         }
     }
 }
