@@ -26,10 +26,12 @@ pub struct Hit {
 struct Fold {
     out: String,
     space: bool,
+    /// Gaps mean nothing here and are left out.
+    loose: bool,
 }
 impl Fold {
     fn new() -> Fold {
-        Fold { out: String::new(), space: true }
+        Fold { out: String::new(), space: true, loose: false }
     }
     fn push(&mut self, c: char) {
         if c.is_ascii_alphanumeric() {
@@ -69,7 +71,7 @@ impl Fold {
         }
     }
     fn gap(&mut self) {
-        if !self.space {
+        if !self.space && !self.loose {
             self.out.push(' ');
             self.space = true;
         }
@@ -79,6 +81,42 @@ pub fn fold(s: &str) -> String {
     let mut f = Fold::new();
     s.chars().for_each(|c| f.push(c));
     f.out
+}
+
+/// Folds letter by letter. `each` gets the letter, its number, its place, and
+/// how long the folded text was before it.
+///
+/// pdftotext takes vowel points for the start of a new word, so that in a PDF
+/// one pointed word comes out as several. The `broken` lines, those that have
+/// points, are therefore folded without any gaps.
+fn fold_each(raw: &str, broken: bool, mut each: impl FnMut(&Fold, usize, usize, char, usize) -> bool) -> Fold {
+    let mut f = Fold::new();
+    let (mut n, mut at) = (0, 0);
+    for line in raw.split_inclusive('\n') {
+        let loose = broken && line.chars().any(pointed);
+        if f.loose && !loose {
+            f.loose = false;
+            f.gap();
+        }
+        f.loose = loose;
+        for (i, c) in line.char_indices() {
+            let from = f.out.len();
+            f.push(c);
+            if !each(&f, n, at + i, c, from) {
+                return f;
+            }
+            n += 1;
+        }
+        at += line.len();
+    }
+    f
+}
+/// Hebrew points and accents, also in letters that have them built in.
+fn pointed(c: char) -> bool {
+    matches!(c, '\u{591}'..='\u{5bd}' | '\u{5bf}' | '\u{5c1}' | '\u{5c2}' | '\u{5c4}' | '\u{5c5}' | '\u{5c7}' | '\u{fb1d}'..='\u{fb1f}' | '\u{fb2a}'..='\u{fb4e}')
+}
+fn tight(s: &str) -> String {
+    s.replace(' ', "")
 }
 
 /// What was asked for: words that must all be there, in any order; what is
@@ -120,16 +158,26 @@ impl Terms {
     }
     /// Where the words are in folded text: first where they stand together,
     /// if they do anywhere. None unless every word is there.
-    fn find(&self, text: &str, most: usize) -> Option<Vec<(usize, usize)>> {
-        if self.none() || !self.words.iter().all(|w| text.contains(w.as_str())) {
+    /// In a `broken` text, words can also be there without the gaps between them.
+    fn find(&self, text: &str, broken: bool, most: usize) -> Option<Vec<(usize, usize)>> {
+        let places = |w: &str| -> Vec<(usize, usize)> {
+            let of = |w: &str| text.match_indices(w).take(most).map(|(i, m)| (i, i + m.len())).collect::<Vec<_>>();
+            let mut v = of(w);
+            if broken && w.contains(' ') {
+                v.extend(of(&tight(w)));
+                v.sort_unstable();
+            }
+            v
+        };
+        let has = |w: &String| text.contains(w.as_str()) || broken && w.contains(' ') && text.contains(&tight(w));
+        if self.none() || !self.words.iter().all(has) {
             return None;
         }
-        let whole = self.words.join(" ");
-        let v: Vec<_> = text.match_indices(&whole).take(most).map(|(i, m)| (i, i + m.len())).collect();
+        let v = places(&self.words.join(" "));
         if !v.is_empty() {
             return Some(v);
         }
-        let mut v: Vec<_> = self.words.iter().flat_map(|w| text.match_indices(w.as_str()).take(most).map(|(i, m)| (i, i + m.len()))).collect();
+        let mut v: Vec<_> = self.words.iter().flat_map(|w| places(w)).collect();
         v.sort_unstable();
         // one within or across another becomes one
         let mut out: Vec<(usize, usize)> = vec![];
@@ -143,41 +191,40 @@ impl Terms {
     }
     /// The words in a text that is on show, as places counted in letters.
     pub fn spans(&self, raw: &str) -> Vec<(usize, usize)> {
-        self.find(&fold(raw), 2000).map(|v| locate(raw, &v).into_iter().map(|x| x.0).collect()).unwrap_or_default()
+        self.find(&fold(raw), false, 2000).map(|v| locate(raw, false, &v).into_iter().map(|x| x.0).collect()).unwrap_or_default()
+    }
+    /// How to write words that were found without their gaps.
+    fn say(&self, found: &str) -> Option<String> {
+        self.words.iter().cloned().chain([self.words.join(" ")]).find(|w| tight(w) == found)
     }
 }
 type Span = (usize, usize);
 /// From places in the folded text to places in the text itself, in letters
 /// and in bytes. The places go forward and do not overlap.
-fn locate(raw: &str, v: &[Span]) -> Vec<(Span, Span)> {
-    let mut f = Fold::new();
+fn locate(raw: &str, broken: bool, v: &[Span]) -> Vec<(Span, Span)> {
     let mut out: Vec<(Span, Span)> = vec![];
-    let mut k = 0;
     let mut open: Option<Span> = None;
-    for (n, (i, c)) in raw.char_indices().enumerate() {
-        let from = f.out.len();
-        f.push(c);
+    fold_each(raw, broken, |f, n, i, c, from| {
         // only lengths matter; the text itself is not needed again
         let to = f.out.len();
+        let Some(s) = v.get(out.len()) else { return false };
         if to == from {
-            continue;
+            return true;
         }
-        if open.is_none() && k < v.len() && to > v[k].0 {
+        if open.is_none() && to > s.0 {
             open = Some((n, i));
         }
-        if let Some(s) = open.filter(|_| to >= v[k].1) {
-            out.push(((s.0, n + 1), (s.1, i + c.len_utf8())));
+        if let Some(o) = open.filter(|_| to >= s.1) {
+            out.push(((o.0, n + 1), (o.1, i + c.len_utf8())));
             open = None;
-            k += 1;
         }
-        if k == v.len() {
-            break;
-        }
-    }
+        out.len() < v.len()
+    });
     out
 }
-fn hit(raw: &str, spans: &[Span], paged: bool) -> Hit {
-    let v = locate(raw, spans);
+fn hit(t: &Text, terms: &Terms, spans: &[Span], paged: bool) -> Hit {
+    let raw = t.raw.as_str();
+    let v = locate(raw, t.broken, spans);
     let Some(&(_, (a, b))) = v.first() else { return Hit::default() };
     let blank = |c: char| c.is_whitespace() || c.is_control();
     // a few words before, and more after
@@ -193,13 +240,29 @@ fn hit(raw: &str, spans: &[Span], paged: bool) -> Hit {
     if !raw[..from].trim().is_empty() {
         h.text.push('…');
     }
+    // points that stand apart from their letters are only in the way
+    let bare = t.broken && raw[from..to].chars().any(pointed);
     let (mut space, mut k, mut open) = (true, 0, None);
+    let mut skip = 0;
     for (i, c) in raw[from..to].char_indices().map(|(i, c)| (from + i, c)) {
         if let (Some(s), Some(m)) = (open, v.get(k)) {
             if i >= m.1.1 {
                 h.marks.push((s, h.text.len() as u32));
                 open = None;
                 k += 1;
+            }
+        }
+        if i < skip || bare && is_combining_mark(c) {
+            continue;
+        }
+        if let Some(m) = v.get(k).filter(|m| bare && open.is_none() && i >= m.1.0 && i < m.1.1) {
+            // the word in one piece, as it was asked for
+            if let Some(w) = terms.say(&t.fold[spans[k].0..spans[k].1]) {
+                h.marks.push((h.text.len() as u32, (h.text.len() + w.len()) as u32));
+                h.text.push_str(&w);
+                (skip, space) = (m.1.1, false);
+                k += 1;
+                continue;
             }
         }
         if blank(c) {
@@ -230,6 +293,13 @@ fn hit(raw: &str, spans: &[Span], paged: bool) -> Hit {
 struct Text {
     raw: String,
     fold: String,
+    /// Its pointed words may be in pieces.
+    broken: bool,
+}
+impl Text {
+    fn new(raw: String, broken: bool) -> Text {
+        Text { fold: fold_each(&raw, broken, |_, _, _, _, _| true).out, raw, broken }
+    }
 }
 /// Texts that were read lately, so that one more letter in the search does
 /// not read everything again.
@@ -247,7 +317,7 @@ fn text(p: &Path, ext: &str, m: &std::fs::Metadata) -> Option<Arc<Text>> {
     if let Some(x) = KEPT.lock().unwrap().get_or_insert_default().all.get(p).filter(|x| (x.0, x.1) == when) {
         return x.2.clone();
     }
-    let t = std::panic::catch_unwind(|| extract(p, ext)).ok().flatten().map(|raw| Arc::new(Text { fold: fold(&raw), raw }));
+    let t = std::panic::catch_unwind(|| extract(p, ext)).ok().flatten().map(|raw| Arc::new(Text::new(raw, ext == "pdf")));
     let size = |t: &Option<Arc<Text>>| t.as_ref().map_or(0, |t| t.raw.len() + t.fold.len()) + 200;
     let mut g = KEPT.lock().unwrap();
     let k = g.get_or_insert_default();
@@ -414,10 +484,10 @@ pub fn contents(dir: &Path, q: &str, hidden: bool, stop: &Arc<AtomicBool>, seen:
                     let t = text(&p, &ext, &m);
                     seen.fetch_add(1, Relaxed);
                     let Some(t) = t else { continue };
-                    let Some(v) = terms.find(&t.fold, 20) else { continue };
+                    let Some(v) = terms.find(&t.fold, t.broken, 20) else { continue };
                     let mut e = Entry::new(p);
                     e.found_in = e.path.parent().map(|d| d.file_name().map_or("/".into(), |s| s.to_string_lossy().into_owned()));
-                    e.hit = Some(Arc::new(hit(&t.raw, &v, ext == "pdf")));
+                    e.hit = Some(Arc::new(hit(&t, &terms, &v, ext == "pdf")));
                     found.fetch_add(1, Relaxed);
                     send(e);
                 }
@@ -478,7 +548,7 @@ mod tests {
         assert_eq!(w("שיר \"אהבה ישנה\" צה\"ל"), ["שיר", "אהבה ישנה", "צה\"ל"]);
         assert_eq!(w("\"open"), ["open"]);
         assert_eq!(w(" - "), Vec::<String>::new());
-        let has = |q: &str, t: &str| Terms::new(q).find(&fold(t), 9).is_some();
+        let has = |q: &str, t: &str| Terms::new(q).find(&fold(t), false, 9).is_some();
         assert!(has("ישנה אהבה", "אהבה גדולה וישנה"));
         assert!(!has("\"ישנה אהבה\"", "אהבה ישנה"));
         assert!(!has("ישנה חדשה", "אהבה ישנה"));
@@ -490,7 +560,10 @@ mod tests {
         let c: Vec<char> = raw.chars().collect();
         assert_eq!(s.len(), 1);
         assert_eq!(fold(&c[s[0].0..s[0].1].iter().collect::<String>()), "שלום עליכם");
-        let h = |raw: &str, q: &str| hit(raw, &Terms::new(q).find(&fold(raw), 20).unwrap(), true);
+        let h = |raw: &str, q: &str| {
+            let (t, q) = (Text::new(raw.into(), false), Terms::new(q));
+            hit(&t, &q, &q.find(&t.fold, false, 20).unwrap(), true)
+        };
         let long = format!("{}\nlast words\u{c}second page has the Word here{}", "before ".repeat(30), " after".repeat(60));
         let x = h(&long, "word here");
         assert_eq!((x.page, &x.text[x.marks[0].0 as usize..x.marks[0].1 as usize]), (2, "Word here"));
@@ -503,6 +576,25 @@ mod tests {
     #[test]
     fn marks_in_pdf_lines() {
         assert_eq!(fold(&marks_in_order("\u{202b}כאן\u{202a} ,\u{202c}בעמוד\u{202a} 12 \u{202c}סוף\u{202a}.\u{202c}\u{202c}")), "כאן, בעמוד 12 סוף.");
+    }
+    /// As pdftotext gives a PDF that Chrome made.
+    #[test]
+    fn pointed_words_in_pieces() {
+        let raw = "שורה בלי ניקוד\n\u{202b}ָה ִע יר ַה ְּל ָב ָנ ה ׁשֹוֶכ ֶנ ת ַע ל ְׂש ַפ ת ַה ָּי ם\u{202a}.\u{202c}\u{202c}\n\u{c}עוד שורה בלי ניקוד";
+        let t = Text::new(marks_in_order(raw), true);
+        let get = |q: &str| {
+            let q = Terms::new(q);
+            q.find(&t.fold, true, 20).map(|v| hit(&t, &q, &v, true))
+        };
+        for (q, page) in [("הלבנה", 1), ("העיר הלבנה", 1), ("\"העיר הלבנה\"", 1), ("הָעִיר", 1), ("שפת הים", 1), ("בלי ניקוד", 1), ("עוד שורה", 2)] {
+            let h = get(q).unwrap_or_else(|| panic!("{q}"));
+            assert_eq!((h.page, &h.text[h.marks[0].0 as usize..h.marks[0].1 as usize]), (page, fold(q).trim_matches('"')), "{h:?}");
+        }
+        // two words far apart, and lines without points keep their gaps
+        assert_eq!(get("הים העיר").unwrap().marks.len(), 2);
+        assert!(get("ילבנ").is_none() && get("בליניקוד").is_none() && get("\"הלבנה העיר\"").is_none());
+        // only a PDF breaks words
+        assert!(Terms::new("הלבנה").find(&Text::new(raw.into(), false).fold, false, 9).is_none());
     }
     #[test]
     fn whole_folders() {

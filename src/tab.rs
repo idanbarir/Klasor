@@ -584,7 +584,11 @@ impl Tab {
         let n = self.store.n_items();
         // the same letter again steps through the matches
         let rep = t.0.chars().all(|x| Some(x) == t.0.chars().next()) && t.0.chars().count() > 1;
-        let find = |q: &str, from: u32| (0..n).map(|i| (i + from) % n).find(|i| self.item(*i).is_some_and(|e| e.name.to_lowercase().starts_with(q)));
+        // names with vowel points or accents are found without typing them
+        let find = |q: &str, from: u32| {
+            let plain = crate::find::fold(q);
+            (0..n).map(|i| (i + from) % n).find(|i| self.item(*i).is_some_and(|e| e.name.to_lowercase().starts_with(q) || !plain.is_empty() && crate::find::fold(&e.name).starts_with(&plain)))
+        };
         let cur = gtk::BitsetIter::init_first(&self.sel.selection()).map_or(0, |x| x.1);
         let hit = find(&t.0, cur).or_else(|| rep.then(|| find(&t.0.chars().take(1).collect::<String>(), cur + 1)).flatten());
         if let Some(i) = hit {
