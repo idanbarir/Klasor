@@ -107,7 +107,7 @@ fn last_tabs() -> (Vec<(PathBuf, Option<PathBuf>)>, usize) {
     let (tx, rx) = std::sync::mpsc::channel();
     for (i, p) in all.iter().cloned().enumerate() {
         let tx = tx.clone();
-        std::thread::spawn(move || tx.send((i, p.is_dir() || pack::split(&p).is_some())));
+        std::thread::spawn(move || tx.send((i, p.is_dir() || system::is_recent(&p) || pack::split(&p).is_some())));
     }
     drop(tx);
     // a drive that does not answer must not hold the window back; its tab
@@ -266,6 +266,12 @@ impl Win {
         system::watch_mounts(move || {
             if let Some(w) = me.upgrade() {
                 sidebar::fill(&w);
+            }
+        });
+        let me = Rc::downgrade(&w);
+        system::watch_recent(move || {
+            if let Some(w) = me.upgrade() {
+                w.all().iter().filter(|t| system::is_recent(&t.dir())).for_each(|t| t.load_soon(me.clone()));
             }
         });
         let me = Rc::downgrade(&w);
@@ -492,7 +498,7 @@ impl Win {
             free.set_cursor_from_name(Some("pointer"));
             let w = Rc::downgrade(self);
             on_click(&free, 1, move |_, _, _, _| if let Some(w) = w.upgrade() {
-                if !w.in_archive() {
+                if !w.in_archive() && !w.in_recent() {
                     crate::space::open(&w, &w.dir());
                 }
             });
@@ -583,7 +589,7 @@ impl Win {
         }
         ui.back.set_sensitive(t.at.get() > 0);
         ui.fwd.set_sensitive(t.at.get() + 1 < t.hist.borrow().len());
-        ui.up.set_sensitive(dir.parent().is_some());
+        ui.up.set_sensitive(dir.parent().is_some() && !system::is_recent(&dir));
         self.draw_crumbs(&dir);
         self.window.set_title(Some(&self.pick.as_ref().map_or_else(|| system::title(&dir), |p| p.req.title.clone())));
         self.quiet.set(true);
@@ -592,6 +598,9 @@ impl Win {
         sidebar::fill(self);
         self.draw_actions();
         self.selection_changed();
+        if system::is_recent(&dir) {
+            return ui.free.set_text("");
+        }
         let l = ui.free.downgrade();
         glib::spawn_future_local(async move {
             if let (Some((f, _)), Some(l)) = (space(dir).await, l.upgrade()) {
@@ -729,7 +738,7 @@ impl Win {
         let mut p = Some(p);
         while let Some(x) = p {
             v.push(x.to_path_buf());
-            if mounts.iter().any(|m| m == x) || matches!(system::place_of(x), Some("home" | "trash" | "disk")) {
+            if mounts.iter().any(|m| m == x) || matches!(system::place_of(x), Some("home" | "recent" | "trash" | "disk")) {
                 break;
             }
             p = x.parent();
@@ -756,7 +765,7 @@ impl Win {
             let (w, p2) = (self.clone(), p.clone());
             let b = button("", Some(&system::title(&p)), "", move || { w.go(&p2); w.tab().focus() });
             let p3 = p.clone();
-            work::accept(self, &b, true, move || Some(p3.clone()));
+            work::accept(self, &b, true, move || Some(p3.clone()).filter(|p| !system::is_recent(p)));
             if i + 1 == n {
                 b.add_css_class("bold");
             }
@@ -770,7 +779,9 @@ impl Win {
         e.set_has_frame(false);
         e.set_hexpand(true);
         describe(&e, tr("path_hint"));
-        e.set_text(&self.dir().to_string_lossy());
+        if !self.in_recent() {
+            e.set_text(&self.dir().to_string_lossy());
+        }
         ui.crumbs.append(&e);
         e.grab_focus();
         e.select_region(0, -1);
@@ -839,8 +850,21 @@ impl Win {
             add(b("undo", tr("restore"), "", false, |w| work::restore(w, w.paths())), Some(Need::Any));
             add(b("x", tr("delete_perm"), "Delete", false, |w| work::delete(w, w.paths())), Some(Need::Any));
             add(b("trash", tr("empty_trash"), "", false, |w| work::empty_trash(w, &w.dir())), Some(Need::Full));
+        } else if self.in_recent() {
+            add(b("l/folder-search", tr("show_in"), "", false, |w| w.show_files(w.paths())), Some(Need::Any));
+            add(b("copy", tr("copy"), "Ctrl+C", false, |w| work::put(w, w.paths(), false)), Some(Need::Any));
+            ui.act.append(&sep("vsep"));
+            add(b("x", tr("re_forget"), "", false, |w| system::forget_recent(&w.paths())), Some(Need::Any));
+            add(b("l/eraser", tr("re_clear"), "", false, work::clear_recent), Some(Need::Full));
         } else {
             add(b("nf", tr("new_folder"), "Ctrl+Shift+N", false, work::new_folder), None);
+            let f = button("l/file-plus", None, tr("new_file"), || {});
+            let w = self.clone();
+            f.connect_clicked(move |b| {
+                let x = if rtl() { b.width() } else { 0 };
+                work::new_file(&w, b.upcast_ref(), x as f64, b.height() as f64 + 4.);
+            });
+            add(f, None);
             ui.act.append(&sep("vsep"));
             add(b("cut", tr("cut"), "Ctrl+X", false, |w| work::put(w, w.paths(), true)), Some(Need::Any));
             add(b("copy", tr("copy"), "Ctrl+C", false, |w| work::put(w, w.paths(), false)), Some(Need::Any));
@@ -919,6 +943,9 @@ impl Win {
     pub fn in_archive(&self) -> bool {
         !self.tabs.borrow().is_empty() && pack::split(&self.dir()).is_some()
     }
+    pub fn in_recent(&self) -> bool {
+        !self.tabs.borrow().is_empty() && system::is_recent(&self.dir())
+    }
     /// The archive that is open in this tab.
     fn archive(&self) -> PathBuf {
         pack::split(&self.dir()).map(|x| x.0).unwrap_or_default()
@@ -966,6 +993,7 @@ impl Win {
                 c.views.insert(new(Path::new(&k)).unwrap().to_string_lossy().into_owned(), v);
             }
         });
+        system::follow_recent(from, to);
         self.refresh();
     }
     pub fn repaint(&self) {
@@ -1000,7 +1028,7 @@ impl Win {
                 t.focus();
             }
         };
-        let mut r: Vec<Row> = ["name", "modified", "type", "size"].iter().map(|k| item(if v.sort == *k { "ok" } else { "" }, tr(k), "", set(Box::new(|v| (v.sort, v.desc) = (k.to_string(), matches!(*k, "modified" | "size")))))).collect();
+        let mut r: Vec<Row> = ["name", "modified", "type", "size"].iter().map(|k| item(if v.sort == *k { "ok" } else { "" }, tr(if *k == "modified" && self.in_recent() { "used" } else { k }), "", set(Box::new(|v| (v.sort, v.desc) = (k.to_string(), matches!(*k, "modified" | "size")))))).collect();
         r.push(Row::Sep);
         for (d, k) in [(false, "asc"), (true, "desc")] {
             r.push(item(if v.desc == d { "ok" } else { "" }, tr(k), "", set(Box::new(move |v| v.desc = d))));
@@ -1071,6 +1099,20 @@ impl Win {
             let g = facts(&[(tr("folders").into(), d.to_string()), (tr("files").into(), (s.len() - d).to_string()), (tr("size").into(), format::size(bytes))]);
             g.set_margin_top(12);
             ui.info.append(&g);
+            return;
+        }
+        if s.is_empty() && system::is_recent(&t.dir()) {
+            let pv = css(vbox(0), "pv");
+            pv.set_margin_bottom(12);
+            let g = Glyph::sized("recent", 72);
+            g.set_halign(gtk::Align::Center);
+            g.set_valign(gtk::Align::Center);
+            g.set_vexpand(true);
+            pv.append(&g);
+            pv.set_vexpand(false);
+            ui.info.append(&pv);
+            ui.info.append(&css(name_label(tr("recent")), "title"));
+            ui.info.append(&css(wrap_label(tr("re_about")), "dim"));
             return;
         }
         let one = s.into_iter().next().unwrap_or_else(|| Entry::new(t.dir()));
@@ -1409,7 +1451,7 @@ impl Win {
     }
     fn up(self: &Rc<Self>) {
         let d = self.dir();
-        if d.parent().is_some() {
+        if d.parent().is_some() && !system::is_recent(&d) {
             self.go_to_file(&d);
         }
     }
@@ -1529,6 +1571,9 @@ impl Win {
         if has("look") {
             r.push(item("eye", tr("look"), "Space", on(|w, _| { crate::look::open(w); })));
         }
+        if e.found_in.is_some() {
+            r.push(item("l/folder-search", tr("show_in"), "", on(|w, _| w.show_files(w.paths()))));
+        }
         if e.is_dir {
             if has("open_tab") {
                 r.push(item("plus", tr("open_tab"), "", on(|w, _| w.tab().selected().into_iter().filter(|e| e.is_dir).for_each(|e| w.new_tab(e.path, false)))));
@@ -1548,7 +1593,7 @@ impl Win {
         r.push(Row::Sep);
         r.push(item("cut", tr("cut"), "Ctrl+X", on(|w, _| work::put(w, w.paths(), true))));
         r.push(item("copy", tr("copy"), "Ctrl+C", on(|w, _| work::put(w, w.paths(), false))));
-        if work::can_paste(&WidgetExt::display(&self.window)) {
+        if !self.in_recent() && work::can_paste(&WidgetExt::display(&self.window)) {
             r.push(item("paste", tr("paste"), "Ctrl+V", on(|w, _| work::paste(w))));
         }
         if has("move_to") {
@@ -1582,6 +1627,9 @@ impl Win {
             r.push(item_if(one, "pin", tr("pin"), "", on(|w, e| sidebar::pin(w, &e.path))));
         }
         r.push(Row::Sep);
+        if self.in_recent() {
+            r.push(item("x", tr("re_forget"), "", on(|w, _| system::forget_recent(&w.paths()))));
+        }
         r.push(item("trash", tr("to_trash"), "Delete", on(|w, _| work::trash(w, w.paths()))));
         if has("delete_perm") {
             r.push(item("x", tr("delete_perm"), "Shift+Delete", on(|w, _| work::delete(w, w.paths()))));
@@ -1599,9 +1647,10 @@ impl Win {
             move || f(&w)
         };
         if self.pick.is_some() {
+            let there = !self.in_recent();
             return menu(at, x, y, vec![
-                item("nf", tr("new_folder"), "Ctrl+Shift+N", on(work::new_folder)),
-                item("pin", tr("pin"), "", on(|w| sidebar::pin(w, &w.dir()))),
+                item_if(there, "nf", tr("new_folder"), "Ctrl+Shift+N", on(work::new_folder)),
+                item_if(there, "pin", tr("pin"), "", on(|w| sidebar::pin(w, &w.dir()))),
                 Row::Sep,
                 item("refresh", tr("refresh"), "F5", on(|w| w.tab().load(w, None))),
                 item(if config::get(|c| c.hidden) { "ok" } else { "" }, tr("hidden"), "Ctrl+H", on(|w| w.toggle_hidden())),
@@ -1618,8 +1667,20 @@ impl Win {
         let mut r = vec![];
         if self.in_trash() {
             r.push(item_if(self.tab().len() > 0, "trash", tr("empty_trash"), "", on(|w| work::empty_trash(w, &w.dir()))));
+        } else if self.in_recent() {
+            return menu(at, x, y, vec![
+                item_if(self.tab().len() > 0, "l/eraser", tr("re_clear"), "", on(work::clear_recent)),
+                Row::Sep,
+                item("ok", tr("select_all"), "Ctrl+A", on(|w| { w.tab().sel.select_all(); })),
+                item_if(work::can_undo(), "undo", tr("undo"), "Ctrl+Z", on(work::undo)),
+                item_if(work::can_redo(), "redo", tr("redo"), "Ctrl+Y", on(work::redo)),
+                item("refresh", tr("refresh"), "F5", on(|w| w.tab().load(w, None))),
+                item(if config::get(|c| c.hidden) { "ok" } else { "" }, tr("hidden"), "Ctrl+H", on(|w| w.toggle_hidden())),
+            ]);
         } else {
             r.push(item("nf", tr("new_folder"), "Ctrl+Shift+N", on(work::new_folder)));
+            let (w, a) = (self.clone(), at.clone());
+            r.push(item("l/file-plus", tr("new_file_menu"), "", move || work::new_file(&w, &a, x, y)));
             r.push(item_if(work::can_paste(&WidgetExt::display(&self.window)), "paste", tr("paste"), "Ctrl+V", on(work::paste)));
         }
         r.push(Row::Sep);

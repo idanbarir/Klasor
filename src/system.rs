@@ -8,11 +8,68 @@ use gtk::{gdk, gio, glib};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// Stands for the list of recent files. Not a folder: nothing is there.
+pub const RECENT: &str = "/klasor:recent";
+pub fn is_recent(p: &Path) -> bool {
+    p == Path::new(RECENT)
+}
+/// Files opened lately, here and in other apps, and when: the list that all
+/// apps on the desktop share. `None` if the system is told not to keep one.
+pub fn recent() -> Option<Vec<(PathBuf, i64)>> {
+    if !keeps_recent() {
+        return None;
+    }
+    let used = |i: &gtk::RecentInfo| i.visited().to_unix().max(i.modified().to_unix());
+    let mut v: Vec<_> = gtk::RecentManager::default().items().iter().filter(|i| i.is_local() && !i.is_private_hint()).filter_map(|i| Some((glib::filename_from_uri(&i.uri()).ok()?.0, used(i)))).collect();
+    v.sort_by_key(|x| std::cmp::Reverse(x.1));
+    v.truncate(500);
+    Some(v)
+}
+fn keeps_recent() -> bool {
+    gtk::Settings::default().is_none_or(|s| s.is_gtk_recent_files_enabled())
+}
+fn uri(p: &Path) -> Option<glib::GString> {
+    glib::filename_to_uri(p, None).ok()
+}
+fn note_recent(p: &Path) {
+    // copies out of an archive are gone tomorrow
+    if keeps_recent() && p.is_file() && !p.starts_with(crate::work::glances()) {
+        if let Some(u) = uri(p) {
+            gtk::RecentManager::default().add_item(&u);
+        }
+    }
+}
+/// Takes files off the list; the files stay.
+pub fn forget_recent(p: &[PathBuf]) {
+    p.iter().filter_map(|p| uri(p)).for_each(|u| { let _ = gtk::RecentManager::default().remove_item(&u); });
+}
+pub fn clear_recent() {
+    let _ = gtk::RecentManager::default().purge_items();
+}
+/// A file on the list has a new name.
+pub fn follow_recent(from: &Path, to: &Path) {
+    if let (Some(a), Some(b)) = (uri(from), uri(to)) {
+        let m = gtk::RecentManager::default();
+        if m.has_item(&a) {
+            let _ = m.move_item(&a, Some(&b));
+        }
+    }
+}
+pub fn watch_recent(f: impl Fn() + 'static) {
+    gtk::RecentManager::default().connect_changed(move |_| f());
+}
+
+/// The user's folder of templates. Unset, it points at the home folder.
+pub fn templates() -> Option<PathBuf> {
+    glib::user_special_dir(glib::UserDirectory::Templates).filter(|p| *p != glib::home_dir())
+}
+
 pub fn special(id: &str) -> Option<PathBuf> {
     use glib::UserDirectory::*;
     let home = glib::home_dir();
     let d = match id {
         "home" => return Some(home),
+        "recent" => return Some(RECENT.into()),
         "disk" => return Some("/".into()),
         "trash" => return Some(glib::user_data_dir().join("Trash/files")),
         "desktop" => Desktop,
@@ -26,7 +83,7 @@ pub fn special(id: &str) -> Option<PathBuf> {
     // an unset folder points at home; showing home twice helps nobody
     glib::user_special_dir(d).filter(|p| *p != home)
 }
-pub const PLACES: &[&str] = &["home", "desktop", "documents", "downloads", "pictures", "music", "videos", "disk", "trash"];
+pub const PLACES: &[&str] = &["home", "recent", "desktop", "documents", "downloads", "pictures", "music", "videos", "disk", "trash"];
 pub fn place_of(p: &Path) -> Option<&'static str> {
     PLACES.iter().copied().find(|id| special(id).as_deref() == Some(p))
 }
@@ -171,7 +228,11 @@ pub fn default_app(e: &Entry) -> Option<gio::AppInfo> {
 pub fn launch(app: &gio::AppInfo, p: &[PathBuf], d: &gdk::Display) -> bool {
     let f: Vec<_> = p.iter().map(|p| glib::filename_to_uri(p, None).map(|s| s.to_string()).unwrap_or_default()).collect();
     let u: Vec<&str> = f.iter().map(|s| s.as_str()).collect();
-    app.launch_uris(&u, Some(&d.app_launch_context())).is_ok()
+    let ok = app.launch_uris(&u, Some(&d.app_launch_context())).is_ok();
+    if ok {
+        p.iter().for_each(|p| note_recent(p));
+    }
+    ok
 }
 
 /// Opens an address that Klasor cannot show with the usual file manager.

@@ -46,6 +46,9 @@ pub struct Side {
     pub plain_heading: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub plain_icons: bool,
+    /// Switched off, but keeps its place, name and colour.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub off: bool,
 }
 impl Side {
     pub fn head(key: &str) -> Self {
@@ -110,6 +113,8 @@ pub struct Config {
     pub search_inside: bool,
     /// The info panel while a tab is split.
     pub split_info: bool,
+    /// The recent files were added to a sidebar from before 0.9.
+    pub knows_recent: bool,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -153,6 +158,7 @@ impl Default for Config {
             beside: vec![],
             split_info: false,
             search_inside: false,
+            knows_recent: false,
         }
     }
 }
@@ -167,10 +173,30 @@ impl Config {
 
 pub fn default_side() -> Vec<Side> {
     let mut v = vec![Side::head("my"), Side::head("places")];
-    v.extend(["home", "desktop", "documents", "downloads", "pictures", "music", "videos"].map(Side::place));
+    v.extend(["home", "recent", "desktop", "documents", "downloads", "pictures", "music", "videos"].map(Side::place));
     v.push(Side::head("drives"));
     v.extend(["disk", "mounts", "trash"].map(Side::place));
     v
+}
+
+/// Shows or hides a built-in place. One that was taken out comes back after
+/// the place it usually follows.
+pub fn show_place(s: &mut Vec<Side>, id: &str, on: bool) {
+    let is = |x: &Side, id: &str| x.id.as_deref() == Some(id);
+    if s.iter().any(|x| is(x, id)) {
+        return s.iter_mut().filter(|x| is(x, id)).for_each(|x| x.off = !on);
+    }
+    if on {
+        let all = default_side();
+        let k = all.iter().position(|x| is(x, id)).unwrap_or(0);
+        let before = all[..k].iter().rev().take_while(|x| x.heading.is_none()).find_map(|b| s.iter().position(|x| x.id == b.id));
+        let head = || all[..k].iter().rev().find(|x| x.heading.is_some()).and_then(|h| s.iter().position(|x| x.heading == h.heading));
+        let at = before.or_else(head).map_or(s.len(), |i| i + 1);
+        s.insert(at, Side::place(id));
+    }
+}
+pub fn has_place(s: &[Side], id: &str) -> bool {
+    s.iter().any(|x| x.id.as_deref() == Some(id) && !x.off)
 }
 
 /// End of the list whose heading is at `k`.
@@ -219,11 +245,21 @@ fn file() -> PathBuf {
 fn load() -> Config {
     let f = file();
     let Ok(s) = std::fs::read_to_string(&f) else { return Config::default() };
-    serde_json::from_str(&s).unwrap_or_else(|e| {
+    serde_json::from_str(&s).map(updated).unwrap_or_else(|e| {
         eprintln!("klasor: {} is damaged ({e}); keeping a copy and starting fresh", f.display());
         let _ = std::fs::copy(&f, f.with_extension("damaged.json"));
         Config::default()
     })
+}
+/// Settings of an older version get what is new, once.
+fn updated(mut c: Config) -> Config {
+    if !c.knows_recent {
+        c.knows_recent = true;
+        if !c.side.iter().any(|s| s.id.as_deref() == Some("recent")) {
+            show_place(&mut c.side, "recent", true);
+        }
+    }
+    c
 }
 pub fn get<R>(f: impl FnOnce(&Config) -> R) -> R {
     CFG.with_borrow(f)
@@ -291,6 +327,34 @@ mod tests {
         assert_eq!(ids(&s), "1 A 2 B 3 C");
         move_entry(&mut s, 0, 6);
         assert_eq!(ids(&s), "A 2 B 3 C 1");
+    }
+    #[test]
+    fn places_hide_and_come_back() {
+        let mut s = default_side();
+        s.iter_mut().find(|x| x.id.as_deref() == Some("music")).unwrap().label = Some("שירים".into());
+        let all = s.clone();
+        show_place(&mut s, "music", false);
+        assert!(!has_place(&s, "music") && has_place(&s, "videos"));
+        show_place(&mut s, "music", true);
+        assert_eq!(s, all, "with its name and place");
+        // taken out altogether by an older version
+        let order = ids(&s);
+        s.retain(|x| x.id.as_deref() != Some("home") && x.id.as_deref() != Some("trash"));
+        show_place(&mut s, "home", true);
+        show_place(&mut s, "trash", true);
+        assert_eq!(ids(&s), order);
+        s.clear();
+        show_place(&mut s, "trash", true);
+        assert_eq!(ids(&s), "trash");
+    }
+    #[test]
+    fn recent_files_join_old_settings_once() {
+        let old = r#"{"side":[{"heading":"mine"},{"id":"home"},{"id":"music"}]}"#;
+        let c = updated(serde_json::from_str(old).unwrap());
+        assert_eq!(ids(&c.side), "MINE home recent music");
+        let mut c: Config = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        c.side.retain(|x| x.id.as_deref() != Some("recent"));
+        assert_eq!(ids(&updated(c).side), "MINE home music", "not again after it was taken out");
     }
     #[test]
     fn old_or_partial_settings_still_load() {

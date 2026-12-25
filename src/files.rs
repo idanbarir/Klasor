@@ -16,6 +16,8 @@ pub struct Entry {
     pub is_link: bool,
     pub size: u64,
     pub mtime: i64,
+    /// When it was last opened, in the list of recent files.
+    pub used: Option<i64>,
     /// Folder it was found in, for search results.
     pub found_in: Option<String>,
     /// The words in it that were looked for.
@@ -26,10 +28,14 @@ pub struct Entry {
 }
 impl Entry {
     pub fn same(&self, o: &Entry) -> bool {
-        self.path == o.path && self.size == o.size && self.mtime == o.mtime && self.is_dir == o.is_dir && self.group == o.group && self.found_in == o.found_in && self.hit == o.hit
+        self.path == o.path && self.size == o.size && self.mtime == o.mtime && self.used == o.used && self.is_dir == o.is_dir && self.group == o.group && self.found_in == o.found_in && self.hit == o.hit
     }
     pub fn ext(&self) -> String {
         if self.is_dir { String::new() } else { format::ext(&self.name) }
+    }
+    /// The time that lists show and sort by.
+    pub fn when(&self) -> i64 {
+        self.used.unwrap_or(self.mtime)
     }
     pub fn hidden(&self) -> bool {
         self.name.starts_with('.')
@@ -45,7 +51,7 @@ impl Entry {
     /// Something inside an archive; `file` is the archive.
     fn packed(file: &Path, i: &pack::Item) -> Entry {
         let name = i.path.file_name().map_or(String::new(), |s| s.to_string_lossy().into_owned());
-        Entry { key: glib::FilenameCollationKey::from(name.as_str()), name, path: file.join(&i.path), is_dir: i.what == pack::What::Dir, is_link: matches!(i.what, pack::What::Link(_)), size: i.size, mtime: i.mtime, found_in: None, hit: None, group: None }
+        Entry { key: glib::FilenameCollationKey::from(name.as_str()), name, path: file.join(&i.path), is_dir: i.what == pack::What::Dir, is_link: matches!(i.what, pack::What::Link(_)), size: i.size, mtime: i.mtime, used: None, found_in: None, hit: None, group: None }
     }
     pub fn new(path: PathBuf) -> Entry {
         if let Some(i) = pack::recall(&path) {
@@ -53,7 +59,7 @@ impl Entry {
         }
         let name = path.file_name().map_or("/".into(), |s| s.to_string_lossy().into_owned());
         let is_link = path.is_symlink();
-        let mut e = Entry { key: glib::FilenameCollationKey::from(name.as_str()), name, path, is_dir: false, is_link, size: 0, mtime: 0, found_in: None, hit: None, group: None };
+        let mut e = Entry { key: glib::FilenameCollationKey::from(name.as_str()), name, path, is_dir: false, is_link, size: 0, mtime: 0, used: None, found_in: None, hit: None, group: None };
         e.stat();
         e
     }
@@ -89,7 +95,7 @@ pub fn load(dir: &Path, stop: &AtomicBool, send: impl Fn(Loaded)) {
     for d in rd.flatten() {
         let name = d.file_name().to_string_lossy().into_owned();
         let t = d.file_type().ok();
-        v.push(Entry { key: glib::FilenameCollationKey::from(name.as_str()), name, path: d.path(), is_dir: t.is_some_and(|t| t.is_dir()), is_link: t.is_some_and(|t| t.is_symlink()), size: 0, mtime: 0, found_in: None, hit: None, group: None });
+        v.push(Entry { key: glib::FilenameCollationKey::from(name.as_str()), name, path: d.path(), is_dir: t.is_some_and(|t| t.is_dir()), is_link: t.is_some_and(|t| t.is_symlink()), size: 0, mtime: 0, used: None, found_in: None, hit: None, group: None });
     }
     let (start, mut early) = (Instant::now(), false);
     for i in 0..v.len() {
@@ -105,6 +111,34 @@ pub fn load(dir: &Path, stop: &AtomicBool, send: impl Fn(Loaded)) {
     send(Loaded::Full(v));
 }
 
+/// The recent files that still exist, of those whose name contains `q`.
+pub fn recent(list: Vec<(PathBuf, i64)>, q: &str, stop: &AtomicBool, send: impl Fn(Loaded)) {
+    let has = matcher(q);
+    let (mut v, start, mut early) = (vec![], Instant::now(), false);
+    for (p, at) in list {
+        if stop.load(Ordering::Relaxed) {
+            return;
+        }
+        if !p.file_name().is_some_and(|n| has(&n.to_string_lossy())) || !p.is_file() {
+            continue;
+        }
+        let mut e = Entry::new(p);
+        e.used = Some(at);
+        e.found_in = e.path.parent().map(crate::system::title);
+        v.push(e);
+        if !early && start.elapsed() > Duration::from_millis(150) {
+            early = true;
+            send(Loaded::Names(v.clone()));
+        }
+    }
+    send(Loaded::Full(v));
+}
+/// Does a name contain this? Also without vowel points and accents.
+fn matcher(q: &str) -> impl Fn(&str) -> bool {
+    let (q, plain) = (q.to_lowercase(), crate::find::fold(q));
+    move |n| n.to_lowercase().contains(&q) || !plain.trim().is_empty() && crate::find::fold(n).contains(plain.trim())
+}
+
 /// Of several items with one name, the last, as when they are unpacked.
 fn once<'a>(l: impl Iterator<Item = &'a pack::Item>) -> impl Iterator<Item = &'a pack::Item> {
     let mut m = std::collections::BTreeMap::new();
@@ -115,9 +149,7 @@ fn once<'a>(l: impl Iterator<Item = &'a pack::Item>) -> impl Iterator<Item = &'a
 pub const MAX_FOUND: usize = 5000;
 /// Looks for names containing `q` under `dir`, sending results in batches.
 pub fn search(dir: &Path, q: &str, hidden: bool, stop: &AtomicBool, send: impl Fn(Vec<Entry>)) {
-    let (q, plain) = (q.to_lowercase(), crate::find::fold(q));
-    // also without vowel points and accents
-    let has = |n: &str| n.to_lowercase().contains(&q) || !plain.trim().is_empty() && crate::find::fold(n).contains(plain.trim());
+    let has = matcher(q);
     if let Some((file, inner)) = pack::split(dir) {
         let Ok(l) = pack::list(&file, stop) else { return };
         let hits = l.iter().filter(|i| i.path != inner && i.path.starts_with(&inner) && i.path.file_name().is_some_and(|n| {
@@ -173,7 +205,7 @@ pub fn group(v: &mut [Entry], by: &str, sort: &str, desc: bool, dirs_first: bool
     for e in v {
         e.group = match by {
             "day" => {
-                let (n, t) = format::day_group(e.mtime, now);
+                let (n, t) = format::day_group(e.when(), now);
                 Some((if sort == "modified" && !desc { n } else { -n }, t))
             }
             "type" => {
@@ -189,7 +221,7 @@ pub fn sort(v: &mut [Entry], by: &str, desc: bool, dirs_first: bool) {
     v.sort_by(|a, b| {
         let first = if dirs_first { b.is_dir.cmp(&a.is_dir) } else { std::cmp::Ordering::Equal };
         let o = match by {
-            "modified" => a.mtime.cmp(&b.mtime),
+            "modified" => a.when().cmp(&b.when()),
             "size" => a.size.cmp(&b.size),
             "type" => {
                 let k = |e: &Entry| if e.is_dir { crate::i18n::tr("k_folder") } else { crate::i18n::tr(format::kind(&e.ext()).key) };
@@ -286,6 +318,28 @@ mod tests {
         // folders among the files
         sort(&mut v, "name", false, false);
         assert_eq!(names(&v), ["a.txt", "b.txt", "c.pdf", "m", "z.jpg"]);
+    }
+    #[test]
+    fn recent_files_go_by_their_last_use() {
+        let t = tempfile::tempdir().unwrap();
+        for n in ["old.txt", "מכתב.txt", "new.txt"] {
+            fs::write(t.path().join(n), n).unwrap();
+        }
+        let day = 86400;
+        let list = |names: &[(&str, i64)]| names.iter().map(|(n, d)| (t.path().join(n), d * day + 40000)).collect::<Vec<_>>();
+        let run = |q: &str| {
+            let o = std::cell::RefCell::new(vec![]);
+            recent(list(&[("gone.txt", 9), ("old.txt", 3), ("new.txt", 8), ("מכתב.txt", 8), ("", 8)]), q, &AtomicBool::new(false), |l| if let Loaded::Full(v) = l { *o.borrow_mut() = v });
+            o.into_inner()
+        };
+        let mut v = run("");
+        assert_eq!(v.len(), 3, "neither what is gone nor folders");
+        group(&mut v, "day", "modified", true, true, 9 * day + 40000);
+        sort(&mut v, "modified", true, true);
+        assert_eq!(v[2].name, "old.txt");
+        assert_eq!(v[0].group.as_ref().unwrap().1, "Yesterday");
+        assert_eq!(v[0].found_in.as_deref(), t.path().file_name().and_then(|n| n.to_str()));
+        assert_eq!(names(&run("מִכְתָּב")), ["מכתב.txt"]);
     }
     #[test]
     fn missing_and_search() {

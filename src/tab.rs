@@ -70,14 +70,21 @@ pub struct Tab {
     widths: RefCell<HashMap<String, f64>>,
 }
 
+/// The recent files keep a view of their own in any case: by last use.
+fn view_key(c: &config::Config, p: &Path) -> String {
+    if c.per_folder || system::is_recent(p) { p.to_string_lossy().into_owned() } else { "*".into() }
+}
 /// How a folder is shown: its own memory, or the defaults.
 pub fn view_of(p: &Path) -> View {
     config::get(|c| {
-        let key = if c.per_folder { p.to_string_lossy().into_owned() } else { "*".into() };
+        let key = view_key(c, p);
         if let Some(v) = c.views.get(&key) {
             return v.clone();
         }
         let pics = c.per_folder && system::special("pictures").is_some_and(|d| p.starts_with(d));
+        if system::is_recent(p) {
+            return View { view: c.default_view.clone(), sort: "modified".into(), desc: true, group: "day".into(), ..View::default() };
+        }
         View { view: if pics { "icons".into() } else { c.default_view.clone() }, zoom: if pics { 110 } else { 64 }, ..View::default() }
     })
 }
@@ -89,7 +96,8 @@ pub fn set_view(p: &Path, f: impl FnOnce(&mut View)) {
             let k = c.views.keys().next().cloned().unwrap();
             c.views.remove(&k);
         }
-        c.views.insert(if c.per_folder { p.to_string_lossy().into_owned() } else { "*".into() }, v);
+        let k = view_key(c, p);
+        c.views.insert(k, v);
     });
 }
 
@@ -228,8 +236,8 @@ impl Tab {
         self.aside.set(split && !on);
         let d = self.dir();
         self.name.set_text(&crate::system::title(&d));
-        self.path.set_text(&d.parent().map_or(String::new(), |p| format::ltr(&p.to_string_lossy())));
-        self.head.set_tooltip_text(Some(&d.to_string_lossy()));
+        self.path.set_text(&d.parent().filter(|_| !system::is_recent(&d)).map_or(String::new(), |p| format::ltr(&p.to_string_lossy())));
+        self.head.set_tooltip_text(Some(&*d.to_string_lossy()).filter(|_| !system::is_recent(&d)));
         if on { self.pane.add_css_class("on") } else { self.pane.remove_css_class("on") }
     }
     pub fn len(&self) -> u32 {
@@ -266,16 +274,25 @@ impl Tab {
         let hidden = config::get(|c| c.hidden);
         self.state.set(State::Loading);
         let inside = self.inside();
-        self.seek.set_visible(!q.is_empty() && crate::pack::split(&dir).is_none());
+        let recent = system::is_recent(&dir);
+        self.seek.set_visible(!q.is_empty() && !recent && crate::pack::split(&dir).is_none());
         for (b, on) in [(&self.seek_names, !inside), (&self.seek_inside, inside)] {
             if on { b.add_css_class("on") } else { b.remove_css_class("on") }
         }
         self.seek_note.set_text("");
         let (tab, win, my) = (self.clone(), w.clone(), stop.clone());
-        if q.is_empty() {
+        if q.is_empty() || recent {
             let (tx, rx) = async_channel::unbounded();
             let d = dir.clone();
-            std::thread::spawn(move || files::load(&d, &stop, |l| { let _ = tx.send_blocking(l); }));
+            // the list is read here, as GTK wants; the files on the thread
+            let list = recent.then(|| system::recent().unwrap_or_default());
+            std::thread::spawn(move || {
+                let send = |l| { let _ = tx.send_blocking(l); };
+                match list {
+                    Some(l) => files::recent(l, &q, &stop, send),
+                    None => files::load(&d, &stop, send),
+                }
+            });
             glib::spawn_future_local(async move {
                 while let Ok(l) = rx.recv().await {
                     if my.load(Ordering::Relaxed) {
@@ -299,7 +316,7 @@ impl Tab {
                     }
                 }
             });
-            self.watch(w, &dir);
+            if recent { self.monitor.replace(None); } else { self.watch(w, &dir) }
         } else {
             self.monitor.take();
             self.all.borrow_mut().clear();
@@ -344,28 +361,29 @@ impl Tab {
     }
     /// Is it the contents of files that are searched now?
     pub fn inside(&self) -> bool {
-        config::get(|c| c.search_inside) && !self.query.borrow().trim().is_empty() && crate::pack::split(&self.dir()).is_none()
+        config::get(|c| c.search_inside) && !self.query.borrow().trim().is_empty() && !system::is_recent(&self.dir()) && crate::pack::split(&self.dir()).is_none()
     }
     /// Follows changes made by other programs.
     fn watch(self: &Rc<Self>, w: &Rc<Win>, dir: &Path) {
         let m = gio::File::for_path(dir).monitor_directory(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE).ok();
         if let Some(m) = &m {
             let (tab, win) = (Rc::downgrade(self), Rc::downgrade(w));
-            m.connect_changed(move |_, _, _, _| {
-                let (Some(tab), win) = (tab.upgrade(), win.clone()) else { return };
-                if tab.again.replace(true) {
-                    return;
-                }
-                let tab = Rc::downgrade(&tab);
-                glib::timeout_add_local_once(std::time::Duration::from_millis(350), move || {
-                    if let (Some(t), Some(w)) = (tab.upgrade(), win.upgrade()) {
-                        t.again.set(false);
-                        t.load(&w, None);
-                    }
-                });
-            });
+            m.connect_changed(move |_, _, _, _| if let Some(t) = tab.upgrade() { t.load_soon(win.clone()) });
         }
         self.monitor.replace(m);
+    }
+    /// Reads it again soon, however many changes are reported till then.
+    pub fn load_soon(self: &Rc<Self>, win: std::rc::Weak<Win>) {
+        if self.again.replace(true) {
+            return;
+        }
+        let tab = Rc::downgrade(self);
+        glib::timeout_add_local_once(std::time::Duration::from_millis(350), move || {
+            if let (Some(t), Some(w)) = (tab.upgrade(), win.upgrade()) {
+                t.again.set(false);
+                t.load(&w, None);
+            }
+        });
     }
     pub fn close(&self) {
         self.stop.borrow().store(true, Ordering::Relaxed);
@@ -438,7 +456,9 @@ impl Tab {
             State::Broken => (tr("f_archive"), ""),
             _ if search && busy => (tr("searching"), ""),
             _ if busy => return,
+            _ if search && system::is_recent(&self.dir()) => (tr("no_results"), ""),
             _ if search => (tr("no_results"), tr(if self.inside() { "seek_none" } else { "no_results_sub" })),
+            _ if system::is_recent(&self.dir()) => if system::recent().is_some() { (tr("re_empty"), tr("re_empty_note")) } else { (tr("re_off"), tr("re_off_note")) },
             _ => (tr("empty"), ""),
         };
         self.empty.append(&css(gtk::Label::new(Some(a)), "title"));
@@ -718,7 +738,7 @@ impl Tab {
                 self.drags();
             }
             let t = Rc::downgrade(self);
-            crate::work::accept(w, &self.scroll, false, move || t.upgrade().filter(|t| t.query.borrow().is_empty()).map(|t| t.dir()));
+            crate::work::accept(w, &self.scroll, false, move || t.upgrade().filter(|t| t.query.borrow().is_empty()).map(|t| t.dir()).filter(|d| !system::is_recent(d)));
         }
     }
 
@@ -944,8 +964,10 @@ impl Tab {
         f
     }
     fn columns(self: &Rc<Self>, w: &Rc<Win>, cv: &gtk::ColumnView, v: &View, tasks: &Tasks) {
+        let recent = system::is_recent(&self.dir());
+        let head = move |id: &str| tr(if recent && id == "modified" { "used" } else { id });
         let add = |id: &str, f: gtk::SignalListItemFactory, width: i32| {
-            let c = gtk::ColumnViewColumn::new(Some(tr(id)), Some(f));
+            let c = gtk::ColumnViewColumn::new(Some(head(id)), Some(f));
             c.set_id(Some(id));
             c.set_resizable(true);
             if id == "name" {
@@ -961,7 +983,7 @@ impl Tab {
             }
             let (m, win) = (gio::Menu::new(), w.clone());
             for k in ["modified", "type", "size", "details"] {
-                m.append(Some(tr(k)), Some(&format!("win.col-{k}")));
+                m.append(Some(head(k)), Some(&format!("win.col-{k}")));
             }
             let _ = win;
             c.set_header_menu(Some(&m));
@@ -989,7 +1011,7 @@ impl Tab {
                 let l = li.child().unwrap().first_child().and_downcast::<gtk::Label>().unwrap();
                 let (style, hidden) = config::get(|c| (c.date.clone(), c.hidden));
                 l.set_text(&match id {
-                    "modified" if e.mtime != 0 => format::date(e.mtime, &style, false),
+                    "modified" if e.when() != 0 => format::date(e.when(), &style, false),
                     "type" => tr(if e.is_dir { "k_folder" } else { format::kind(&e.ext()).key }).into(),
                     "size" if !e.is_dir => format::size(e.size),
                     _ => String::new(),

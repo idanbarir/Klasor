@@ -71,7 +71,7 @@ fn line(name: &str) -> &'static str {
         "people" => "M9 5a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM3 19c0-3.500 2.500-5.500 6-5.500s6 2 6 5.500M16 6a2.800 2.800 0 0 1 0 5M17.500 14c2 .6 3.500 2.300 3.500 5",
         "chat" => "M4 5h16v11h-9l-4 4v-4H4z",
         "flag" => "M6 21V4M6 5h12l-2.500 4L18 13H6",
-        "clock" => "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3.500 2",
+        "recent" | "clock" => "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3.500 2",
         "refresh" => "M19 12a7 7 0 1 1-2-5l2 2M19 4v5h-5",
         _ => name.strip_prefix("l/").and_then(crate::symbols::path).unwrap_or(""),
     }
@@ -109,18 +109,18 @@ fn fill(cr: &cairo::Context, d: &str, c: [f64; 3]) {
 pub fn logo(size: i32, scale: i32) -> gtk::Image {
     let t = surface(size as f64, size as f64, scale as f64, |cr| {
         cr.scale(size as f64 / 128., size as f64 / 128.);
-        fill(cr, "M12 34a10 10 0 0 1 10-10h27a8 8 0 0 1 6 2.7L64 37h42a10 10 0 0 1 10 10v20H12z", rgb(0x2f5f73));
-        fill(cr, "M26 42h76v40H26z", rgb(0xf4f6f7));
-        cr.new_path();
-        path(cr, "M34 50h36M34 58h26");
-        let c = rgb(0xa9b7bd);
-        cr.set_source_rgb(c[0], c[1], c[2]);
-        cr.set_line_width(4.);
-        cr.set_line_cap(cairo::LineCap::Round);
-        let _ = cr.stroke();
-        fill(cr, "M12 58h104v38a10 10 0 0 1-10 10H22a10 10 0 0 1-10-10z", rgb(0x5f9bb0));
-        fill(cr, "M12 58h104v5H12z", rgb(0x7fb4c6));
-        fill(cr, "M84 58h16v30l-8-7-8 7z", rgb(0xd9583f));
+        let fade = |d: &str, (x0, y0, x1, y1): (f64, f64, f64, f64), stops: &[(f64, u32)]| {
+            let g = cairo::LinearGradient::new(x0, y0, x1, y1);
+            stops.iter().for_each(|(at, c)| { let c = rgb(*c); g.add_color_stop_rgb(*at, c[0], c[1], c[2]) });
+            cr.new_path();
+            path(cr, d);
+            let _ = cr.set_source(&g);
+            let _ = cr.fill();
+        };
+        fade("M5 31a12 12 0 0 1 12-12h25a10 10 0 0 1 7.500 3.400L59 33h39a12 12 0 0 1 12 12v40L30 111H17A12 12 0 0 1 5 99z", (5., 19., 110., 111.), &[(0., 0x4d74d6), (1., 0x5b369f)]);
+        fill(cr, "M27 41h68a5 5 0 0 1 5 5v40H22V46a5 5 0 0 1 5-5z", rgb(0xfffaf0));
+        fade("M35.500 53H114a9 9 0 0 1 8.700 11.300l-10.300 37.800A12 12 0 0 1 100.800 111H15.500a8 8 0 0 1-7.700-10.100l10.900-35A17.500 17.500 0 0 1 35.500 53z", (8., 53., 123., 111.), &[(0., 0x7fb2ff), (0.5, 0x6a7cf0), (1., 0x8a4fd0)]);
+        fill(cr, "M83 53h26L98 93.500 87.700 82.500 72 93.500z", rgb(0xffc93c));
     });
     let i = gtk::Image::from_paintable(t.as_ref());
     i.set_pixel_size(size);
@@ -334,7 +334,7 @@ glib::wrapper! {
 }
 /// Klasor's own icons that can be given to a list or a folder: those of the
 /// sidebar, and a few more. The rest are in symbols.rs.
-pub const PLACES: &[&str] = &["home", "desktop", "documents", "downloads", "pictures", "music", "videos", "folder", "disk", "usb", "net", "cloud", "trash"];
+pub const PLACES: &[&str] = &["home", "recent", "desktop", "documents", "downloads", "pictures", "music", "videos", "folder", "disk", "usb", "net", "cloud", "trash"];
 pub const CHOICE: &[&str] = &["folder", "cloud", "star", "heart", "bookmark", "flag", "book", "documents", "ren", "brief", "box", "people", "chat", "home", "globe", "camera", "pictures", "music", "videos", "clock", "disk", "net"];
 /// A chosen icon; `None` when it is no longer there.
 pub fn chosen(spec: &str, size: i32) -> Option<gtk::Widget> {

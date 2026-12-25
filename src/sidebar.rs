@@ -98,7 +98,14 @@ pub fn fill(w: &Rc<Win>) {
     let side = config::get(|c| c.side.clone());
     let here = w.dir();
     let mounts = system::mounts();
+    // where only a folder can be the answer, a list of files is no help
+    let dirs = w.pick.as_ref().is_some_and(|p| !p.wants_files());
     for (k, s) in side.iter().enumerate() {
+        if s.off || dirs && s.id.as_deref() == Some("recent") {
+            // the lines here and those in the settings go by the same numbers
+            b.append(&vbox(0));
+            continue;
+        }
         let text = label_of(s);
         let c = if s.heading.is_some() {
             let h = css(hbox(6), "sidehead small");
@@ -193,8 +200,13 @@ fn context(w: &Rc<Win>, k: usize, at: &gtk::Widget, x: f64, y: f64) {
         let (a, b, c, p2, p3) = (w.clone(), w.clone(), w.clone(), p.clone(), p.clone());
         r.push(item("folder", tr("open"), "", move || a.go(&p)));
         r.push(item("plus", tr("open_tab"), "", move || b.new_tab(p2.clone(), true)));
-        r.push(item("term", tr("terminal"), "", move || c.terminal(&p3)));
-        if s.id.as_deref() != Some("trash") {
+        let recent = s.id.as_deref() == Some("recent");
+        if !recent {
+            r.push(item("term", tr("terminal"), "", move || c.terminal(&p3)));
+        } else if w.pick.is_none() {
+            r.push(item("l/eraser", tr("re_clear"), "", move || work::clear_recent(&c)));
+        }
+        if !recent && s.id.as_deref() != Some("trash") {
             let (w, p) = (w.clone(), system::side_path(s).unwrap());
             r.push(item("space", tr("space"), "", move || crate::space::open(&w, &p)));
         }
@@ -216,7 +228,8 @@ fn context(w: &Rc<Win>, k: usize, at: &gtk::Widget, x: f64, y: f64) {
             let to = (0..k).rev().find(|i| s[*i].heading.is_some()).unwrap_or(0);
             move_list(s, k, to)
         } else {
-            move_entry(s, k, k - 1)
+            let to = (0..k).rev().find(|i| !s[*i].off).unwrap_or(0);
+            move_entry(s, k, to)
         }
     })));
     let last = if head { list_end(&side, k) == side.len() } else { k + 1 == side.len() };
@@ -225,12 +238,27 @@ fn context(w: &Rc<Win>, k: usize, at: &gtk::Widget, x: f64, y: f64) {
             let to = list_end(s, list_end(s, k));
             move_list(s, k, to)
         } else {
-            move_entry(s, k, k + 2)
+            let to = (k + 1..s.len()).find(|i| !s[*i].off).unwrap_or(s.len() - 1);
+            move_entry(s, k, to + 1)
         }
     })));
     r.push(item("head", tr("new_list_above"), "", move || dialogs::new_list(&c, k)));
     r.push(Row::Sep);
-    r.push(item("x", tr(if head { "remove_heading" } else { "remove_side" }), "", change(|s, k| { s.remove(k); })));
+    if s.id.is_some() {
+        // built in, so it is only switched off
+        let (a, id) = (w.clone(), s.id.clone().unwrap());
+        r.push(item("x", tr("hide_side"), "", move || {
+            config::set(|c| config::show_place(&mut c.side, &id, false));
+            a.side_changed();
+            a.toast(tr("hidden_side"));
+        }));
+    } else {
+        r.push(item("x", tr(if head { "remove_heading" } else { "remove_side" }), "", change(|s, k| { s.remove(k); })));
+    }
+    if w.pick.is_none() {
+        let a = w.clone();
+        r.push(item("set", tr("choose_side"), "", move || dialogs::settings(&a, "s_side")));
+    }
     menu(at, x, y, r);
 }
 
@@ -296,6 +324,9 @@ pub fn accept_drops(w: &Rc<Win>) {
             let pins = !src.is_empty() && src.iter().all(|p| p.is_dir());
             let hit = kids.iter().enumerate().find_map(|(i, c)| {
                 // connected drives sit together in one line of the list
+                if side.get(i)?.off || side[i].id.as_deref() == Some("recent") {
+                    return None;
+                }
                 let inner: Vec<gtk::Widget> = if side.get(i)?.id.as_deref() == Some("mounts") { std::iter::successors(c.first_child(), |c| c.next_sibling()).collect() } else { vec![c.clone()] };
                 let mounts = if inner.len() == 1 && inner[0] == *c { vec![] } else { system::mounts() };
                 inner.into_iter().enumerate().find_map(|(n, c)| {

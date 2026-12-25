@@ -16,7 +16,7 @@ use crate::pack;
 use gtk::glib;
 use std::ffi::{CString, OsStr, OsString};
 use std::fs::{self, File, Metadata};
-use std::io::{self, ErrorKind};
+use std::io::{self, ErrorKind, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -366,6 +366,31 @@ impl Ops {
     pub fn new_folder(&self, dir: &Path, name: &str) -> Res<Step> {
         self.allow_into(dir)?;
         Ok(Step::Made { path: placed(dir, OsStr::new(name), true, |p| fs::create_dir(p))? })
+    }
+    pub fn new_file(&self, dir: &Path, name: &str, text: &[u8]) -> Res<Step> {
+        self.allow_into(dir)?;
+        let put = |p: &Path| {
+            let mut f = File::create_new(p)?;
+            f.write_all(text).inspect_err(|_| { let _ = fs::remove_file(p); })
+        };
+        Ok(Step::Made { path: placed(dir, OsStr::new(name), false, put)? })
+    }
+    /// A fresh file with what the template holds: written now, and writable.
+    pub fn from_template(&self, from: &Path, dir: &Path, job: &Job) -> Res<Step> {
+        // a template may be a link; the new file is not
+        let real = from.canonicalize()?;
+        if !real.is_file() {
+            return Err(io::Error::from(ErrorKind::InvalidInput).into());
+        }
+        self.guard(&real, dir)?;
+        let tmp = self.copy_temp(&real, dir, job, false)?;
+        let ready = || {
+            let f = File::open(&tmp)?;
+            f.set_modified(std::time::SystemTime::now())?;
+            f.set_permissions(fs::Permissions::from_mode(f.metadata()?.mode() & 0o777 | 0o600))
+        };
+        let path = ready().map_err(Fault::from).and_then(|_| Ok(placed(dir, file_name(from)?, false, |p| rename_new(&tmp, p))?)).inspect_err(|_| self.drop_temp(&tmp))?;
+        Ok(Step::Made { path })
     }
     pub fn rename(&self, p: &Path, name: &str) -> Res<Step> {
         self.allow(p)?;
@@ -915,6 +940,29 @@ mod tests {
         // into its own folder: a second copy
         assert_eq!(name(&t.o.copy(&t.p("src/a.tar.gz"), &t.p("src"), &go()).unwrap()), "a (2).tar.gz");
         assert!(!all(&t.w()).keys().any(|k| k.to_string_lossy().contains("klasor-part")));
+    }
+    #[test]
+    fn new_files_take_free_names() {
+        let t = T::new();
+        let d = t.dir("dst");
+        let old = t.put("tpl/דוח.txt", "תבנית");
+        fs::set_permissions(&old, fs::Permissions::from_mode(0o444)).unwrap();
+        File::open(&old).unwrap().set_modified(std::time::UNIX_EPOCH).unwrap();
+        std::os::unix::fs::symlink(&old, t.p("tpl/קישור.txt")).unwrap();
+        assert_eq!(name(&t.o.new_file(&d, "a.txt", b"x").unwrap()), "a.txt");
+        assert_eq!(name(&t.o.new_file(&d, "a.txt", b"y").unwrap()), "a (2).txt");
+        assert_eq!(fs::read(d.join("a.txt")).unwrap(), b"x");
+        for (from, to) in [("דוח.txt", "דוח.txt"), ("דוח.txt", "דוח (2).txt"), ("קישור.txt", "קישור.txt")] {
+            let s = t.o.from_template(&t.p("tpl").join(from), &d, &go()).unwrap();
+            assert_eq!(name(&s), to);
+            let m = at(&s).symlink_metadata().unwrap();
+            assert!(m.is_file() && m.mode() & 0o200 != 0 && m.mtime() > 1_000_000_000);
+            assert_eq!(fs::read_to_string(at(&s)).unwrap(), "תבנית");
+        }
+        assert!(t.o.from_template(&t.p("tpl"), &d, &go()).is_err());
+        assert!(matches!(t.o.new_file(Path::new("/etc"), "x", b""), Err(Fault::Protected)));
+        assert!(t.o.new_file(Path::new(crate::system::RECENT), "x", b"").is_err());
+        assert_eq!(fs::read_dir(&d).unwrap().count(), 5);
     }
     #[test]
     fn a_folder_never_goes_into_itself() {

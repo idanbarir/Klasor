@@ -906,6 +906,9 @@ pub fn describe_entry(into: &gtk::Box, e: &Entry, big: bool, scale: i32) -> Arc<
     stop
 }
 pub fn properties(w: &Rc<Win>, e: &Entry) {
+    if system::is_recent(&e.path) {
+        return;
+    }
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let d = Dialog::new(&w.window, tr("properties"), 460);
     let stop = describe_entry(&d.body, e, false, w.window.scale_factor());
@@ -1237,6 +1240,18 @@ impl Set {
         }
     }
     fn side(self: &Rc<Self>) {
+        self.heading(tr("s_places"));
+        let side = config::get(|c| c.side.clone());
+        for id in config::default_side().into_iter().filter_map(|s| s.id) {
+            // not what this computer does not have
+            if id != "mounts" && system::special(&id).is_none() {
+                continue;
+            }
+            let own = side.iter().find(|s| s.id.as_deref() == Some(&id)).and_then(|s| s.label.clone());
+            let k = id.clone();
+            self.sw(&own.unwrap_or_else(|| tr(&id).into()), config::has_place(&side, &id), move |c, v| config::show_place(&mut c.side, &k, v));
+        }
+        self.heading(tr("s_order"));
         self.body.append(&wrap_label(tr("s_sidehelp")));
         let s = self.clone();
         let b = button("", Some(tr("s_sidereset")), "", move || s.change(|c| c.side = config::default_side()));

@@ -13,7 +13,9 @@ Klasor is meant to need no getting used to: if you have ever used a file manager
 - Tabs, with history, reopening and duplicating
 - Three views (icons, list, details), each folder remembering its own view, sorting and size
 - Sorting with folders first or mixed in, and grouping by day or type
-- **Your own sidebar**: lists of folders with your names, colors and icons, placed anywhere, above or below the system folders
+- **Your own sidebar**: lists of folders with your names, colors and icons, placed anywhere, above or below the system folders. Every built-in place can be shown or hidden
+- **Recent files** in the sidebar, by day, from Klasor and other apps, with a way to their folders
+- **New file** from a blank (text, Word, Excel, PowerPoint, Markdown; right to left in Hebrew) or from your own templates folder
 - **Two folders side by side** in any tab, with dragging, copying and moving between them; split tabs come back when Klasor opens again
 - **Quick look** with Space: PDF, pictures, Word and OpenDocument texts, and plain text, without opening an app
 - **Rename many files at once**: replace text, add text or a date, or number them, with every new name shown before anything happens

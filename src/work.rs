@@ -188,8 +188,13 @@ fn run(
     });
 }
 
-/// Nothing changes inside an archive. Says so, if any of these are in one.
+/// Nothing changes inside an archive, and nothing can be put into the list of
+/// recent files. Says so, if any of these are there.
 fn sealed(w: &Rc<Win>, p: &[PathBuf]) -> bool {
+    if p.iter().any(|p| p.parent().is_some_and(system::is_recent)) {
+        w.toast(tr("re_sealed"));
+        return true;
+    }
     let is = p.iter().any(|p| p.parent().is_some_and(|d| pack::split(d).is_some()));
     if is {
         w.toast(tr("ar_sealed"));
@@ -639,14 +644,75 @@ pub fn new_folder(w: &Rc<Win>) {
         return;
     }
     match Ops::user().new_folder(&w.dir(), tr("new_folder")) {
-        Ok(s) => {
-            let Step::Made { path } = &s else { return };
-            let p = path.clone();
-            remember(vec![s]);
-            w.start_rename(p);
-        }
+        Ok(s) => made(w, s),
         Err(e) => complain(w, &vec![(w.dir(), e)]),
     }
+}
+/// What a new file can start as: Klasor's own blanks and the user's templates.
+pub fn new_file(w: &Rc<Win>, at: &gtk::Widget, x: f64, y: f64) {
+    if sealed(w, &[w.dir().join("x")]) {
+        return;
+    }
+    let mut r: Vec<Row> = crate::blank::KINDS.iter().map(|&(k, ext, icon)| {
+        let w = w.clone();
+        item(icon, tr(k), "", move || {
+            let name = format!("{}.{ext}", tr(&format!("{k}_name")));
+            match Ops::user().new_file(&w.dir(), &name, &crate::blank::make(ext)) {
+                Ok(s) => made(&w, s),
+                Err(e) => complain(&w, &vec![(w.dir(), e)]),
+            }
+        })
+    }).collect();
+    if let Some(dir) = system::templates() {
+        r.push(Row::Sep);
+        r.push(Row::Head(tr("templates").into()));
+        for p in templates_in(&dir) {
+            let w = w.clone();
+            let name = format::isolate(&short(&p));
+            r.push(item("documents", name, "", move || from_template(&w, p.clone())));
+        }
+        let w = w.clone();
+        r.push(item("folder", tr("templates_open"), "", move || {
+            if !dir.is_dir() {
+                if let (Some(up), Some(n)) = (dir.parent(), dir.file_name().and_then(|n| n.to_str())) {
+                    if let Err(e) = Ops::user().new_folder(up, n) {
+                        return complain(&w, &vec![(dir.clone(), e)]);
+                    }
+                }
+            }
+            w.go(&dir);
+            w.toast(tr("templates_note"));
+        }));
+    }
+    menu(at, x, y, r);
+}
+/// Files right in the folder of templates, by name.
+fn templates_in(dir: &Path) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|f| f.path()).filter(|p| p.is_file() && !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.') || n.to_string_lossy().ends_with('~'))).collect();
+    v.sort_by_key(|p| glib::FilenameCollationKey::from(short(p).as_str()));
+    v.truncate(60);
+    v
+}
+fn from_template(w: &Rc<Win>, p: PathBuf) {
+    let (dir, p2) = (w.dir(), p.clone());
+    let to = dir.clone();
+    run(w, trn("work_copy", say(&[p.clone()])), move |stop| ops::weigh(&p2, stop), move |o, j, _| match o.from_template(&p, &to, j) {
+        Ok(s) => Report { steps: vec![s], bad: vec![] },
+        Err(e) => Report { steps: vec![], bad: vec![(p, e)] },
+    }, move |w, r| {
+        complain(w, &r.bad);
+        match r.steps.into_iter().next() {
+            Some(s) if w.dir() == dir => made(w, s),
+            s => remember(s.into_iter().collect()),
+        }
+    });
+}
+/// Something new is there, and waits for its name.
+fn made(w: &Rc<Win>, s: Step) {
+    let Step::Made { path } = &s else { return };
+    let p = path.clone();
+    remember(vec![s]);
+    w.start_rename(p);
 }
 pub fn rename(w: &Rc<Win>, p: PathBuf, name: String) {
     if p.file_name().is_some_and(|n| n.to_string_lossy() == name) || name.is_empty() {
@@ -661,7 +727,7 @@ pub fn rename(w: &Rc<Win>, p: PathBuf, name: String) {
             let fresh = UNDO.with_borrow(|u| matches!(u.last().map(|l| &l[..]), Some([Step::Made { path }]) if *path == p2));
             if fresh {
                 UNDO.with_borrow_mut(|u| *u.last_mut().unwrap() = vec![Step::Made { path: to.clone() }]);
-                w.toast(tr("done_folder"));
+                w.toast(tr(if to.is_dir() { "done_folder" } else { "done_file" }));
             } else {
                 remember(vec![s]);
                 w.toast_undo(tr("done_rename"));
@@ -692,9 +758,7 @@ pub fn rename_all(w: &Rc<Win>, v: Vec<(PathBuf, String)>) {
             let mut to = vec![];
             for s in &r.steps {
                 if let Step::Moved { from, to: t } = s {
-                    if t.is_dir() {
-                        w.follow(from, t);
-                    }
+                    w.follow(from, t);
                     to.push(t.clone());
                 }
             }
@@ -733,6 +797,14 @@ pub fn undo(w: &Rc<Win>) {
 }
 pub fn redo(w: &Rc<Win>) {
     back(w, true)
+}
+
+/// Empties the list of recent files, once the user is sure.
+pub fn clear_recent(w: &Rc<Win>) {
+    let d = Dialog::ask(&w.window, tr("re_ask"), tr("re_ask_note"));
+    d.go(tr("re_clear"), system::clear_recent);
+    d.cancel();
+    d.window.present();
 }
 
 // ---- clipboard ----
@@ -780,6 +852,9 @@ pub fn paste(w: &Rc<Win>) {
         return;
     }
     let (w, dir) = (w.clone(), w.dir());
+    if sealed(&w, &[dir.join("x")]) {
+        return;
+    }
     glib::spawn_future_local(async move {
         let mut got: Option<(bool, Vec<PathBuf>)> = None;
         if c.formats().contain_mime_type(MIME) {
