@@ -399,6 +399,10 @@ impl Tab {
                     }
                     if s == State::Ready {
                         tab.settle(&win);
+                        if !listed {
+                            let all = tab.all.borrow().clone();
+                            crate::work::tidy(&win, &all);
+                        }
                     }
                 }
             });

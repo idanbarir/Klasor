@@ -103,7 +103,7 @@ pub fn compare(left: &Path, right: &Path, hidden: bool, stop: &AtomicBool, seen:
                     todo.push((rel, rel2));
                     continue;
                 }
-                (Some(x), Some(y)) => match judge((&pa, x), (&pb, y), stop) {
+                (Some(x), Some(y)) => match judge((&pa, x), (&pb, y), false, stop) {
                     Some(is) => is,
                     None => {
                         f.same += 1;
@@ -180,7 +180,7 @@ pub fn merge(src: &[PathBuf], dir: &Path, land: impl Fn(&Path, &Path) -> Option<
                 Ok(v) => todo.extend(v.into_iter().map(|p| (p, t.clone()))),
                 Err(e) => m.bad.push((p, e)),
             }
-        } else if judge((&p, &a), (&t, &b), stop).is_none() {
+        } else if judge((&p, &a), (&t, &b), true, stop).is_none() {
             m.same.push(p);
         } else {
             m.clash.push((p, dir));
@@ -190,22 +190,29 @@ pub fn merge(src: &[PathBuf], dir: &Path, land: impl Fn(&Path, &Path) -> Option<
 }
 
 /// How two things of one name differ; `None` if they do not.
-fn judge((pa, a): (&Path, &Metadata), (pb, b): (&Path, &Metadata), stop: &AtomicBool) -> Option<Is> {
+/// With `sure`, something will be done on the strength of it, so the files are
+/// read. Else one and the same time, to the last digit, says that one is a copy
+/// of the other.
+fn judge((pa, a): (&Path, &Metadata), (pb, b): (&Path, &Metadata), sure: bool, stop: &AtomicBool) -> Option<Is> {
     if a.is_symlink() && b.is_symlink() && std::fs::read_link(pa).ok() == std::fs::read_link(pb).ok() {
         return None;
     }
     if !a.is_file() || !b.is_file() {
         return Some(Is::Differ);
     }
-    // USB sticks keep the time only to two seconds
+    // USB sticks keep the time only to two seconds, which is no proof
     let near = (a.mtime() - b.mtime()).abs() <= 2;
+    let one = (a.mtime(), a.mtime_nsec()) == (b.mtime(), b.mtime_nsec());
     if a.len() == b.len() {
-        if near {
+        if a.len() == 0 || one && a.mtime_nsec() != 0 && !sure {
             return None;
         }
         // nothing of it is on this computer
         let far = |m: &Metadata| m.blocks() == 0 && m.len() > 4096;
         if far(a) || far(b) {
+            if one && !sure {
+                return None;
+            }
             return Some(Is::Unread);
         }
         if equal(pa, pb, stop) {
@@ -319,15 +326,29 @@ mod tests {
         }
         let f = run(&a, &b);
         let got: Vec<(&str, Is)> = f.rows.iter().map(|r| (r.rel.to_str().unwrap(), r.is)).collect();
-        assert_eq!(got, [("dir", Is::OnlyLeft), ("lone", Is::OnlyRight), ("עמוק/בפנים/x.txt", Is::NewLeft), ("y.txt", Is::NewRight), ("kind", Is::Differ), ("z.txt", Is::Differ), ("cloud", Is::Unread)]);
+        assert_eq!(got, [("dir", Is::OnlyLeft), ("lone", Is::OnlyRight), ("עמוק/בפנים/x.txt", Is::NewLeft), ("y.txt", Is::NewRight), ("fat.txt", Is::Differ), ("kind", Is::Differ), ("z.txt", Is::Differ), ("cloud", Is::Unread)]);
         assert_eq!(f.rows[0].left.unwrap().size, 10);
         assert!(f.rows[0].right.is_none());
-        // same, copied, fat (its two seconds hide the change) and the link
-        assert_eq!(f.same, 4);
+        // same, copied and the link
+        assert_eq!(f.same, 3);
         let back = run(&b, &a);
         assert_eq!(back.rows.iter().filter(|r| r.is == Is::NewRight).map(|r| r.rel.to_str().unwrap()).collect::<Vec<_>>(), ["עמוק/בפנים/x.txt"]);
         assert!(compare(&a, &t.path().join("none"), false, &AtomicBool::new(false), &AtomicUsize::new(0)).is_none());
         assert!(compare(&a, &b, false, &AtomicBool::new(true), &AtomicUsize::new(0)).is_none());
+    }
+    #[test]
+    fn one_size_and_time_is_no_proof() {
+        let t = tempfile::tempdir().unwrap();
+        let (a, b) = (t.path().join("a/d"), t.path().join("b/d"));
+        put(a.join("x"), b"one", 1000);
+        put(b.join("x"), b"two", 1000);
+        assert_eq!(run(&a, &b).rows[0].is, Is::Differ);
+        // even to the last digit, when files will be moved because of it
+        for d in [&a, &b] {
+            File::open(d.join("x")).unwrap().set_modified(UNIX_EPOCH + Duration::new(1000, 7)).unwrap();
+        }
+        let m = merge(std::slice::from_ref(&a), &t.path().join("b"), |p, d| Some(d.join(p.file_name()?)), &AtomicBool::new(false));
+        assert_eq!((m.same.len(), m.clash.len()), (0, 1));
     }
     #[test]
     fn contents_decide_when_dates_do_not() {

@@ -510,6 +510,7 @@ pub fn edit(parent: &gtk::Window, at: Option<usize>, o: Own, then: impl Fn() + '
                 if k == i { b.add_css_class("on") } else { b.remove_css_class("on") }
             }
         }), "seg pickicon");
+        describe(&b, &i.trim_start_matches("l/").replace('-', " "));
         if o.icon == *i {
             b.add_css_class("on");
         }

@@ -239,8 +239,9 @@ pub fn walk(file: &Path, extract: bool, pw: Option<&str>, job: &Job, f: &mut dyn
             let now = archive_filter_bytes(a, -1).max(seen);
             (job.bytes)((now - seen) as u64);
             seen = now;
-            let Some(path) = inside(&raw) else {
-                bad.push(raw);
+            // no drive takes a longer one
+            let Some(path) = inside(&raw).filter(|p| p.as_os_str().len() <= 4096) else {
+                bad.push(raw.chars().take(200).collect());
                 continue;
             };
             if path.as_os_str().is_empty() {
@@ -293,6 +294,9 @@ impl Read for Counted<'_> {
 }
 
 type Known = (PathBuf, i64, u64, Arc<Vec<Item>>);
+/// The most that is listed from one archive: things in it, and bytes of names.
+const MOST: usize = if cfg!(test) { 3000 } else { 1_000_000 };
+const MOST_NAMES: usize = 256 << 20;
 static LISTS: Mutex<Vec<Known>> = Mutex::new(vec![]);
 fn known(file: &Path) -> Option<Arc<Vec<Item>>> {
     let m = file.metadata().ok()?;
@@ -305,8 +309,12 @@ pub fn list(file: &Path, stop: &AtomicBool) -> Res<Arc<Vec<Item>>> {
         return Ok(l);
     }
     let m = file.metadata()?;
-    let mut v: Vec<Item> = vec![];
+    let (mut v, mut room): (Vec<Item>, usize) = (vec![], MOST_NAMES);
     walk(file, false, None, &Job { stop, bytes: &|_| {} }, &mut |i, _| {
+        room = room.checked_sub(i.path.as_os_str().len()).ok_or(Fault::Huge)?;
+        if v.len() >= MOST {
+            return Err(Fault::Huge);
+        }
         v.push(i.clone());
         Ok(true)
     })?;
@@ -317,6 +325,7 @@ pub fn list(file: &Path, stop: &AtomicBool) -> Res<Arc<Vec<Item>>> {
             if !have.insert(d.into()) {
                 break;
             }
+            room = room.checked_sub(d.as_os_str().len()).ok_or(Fault::Huge)?;
             more.push(Item { path: d.into(), what: What::Dir, size: 0, mtime: i.mtime, run: false, locked: false });
         }
     }
@@ -325,7 +334,7 @@ pub fn list(file: &Path, stop: &AtomicBool) -> Res<Arc<Vec<Item>>> {
     let mut all = LISTS.lock().unwrap();
     all.retain(|k| k.0 != file);
     all.push((file.into(), m.mtime(), m.len(), l.clone()));
-    if all.len() > 6 {
+    while all.len() > 6 || all.len() > 1 && all.iter().map(|k| k.3.len()).sum::<usize>() > MOST {
         all.remove(0);
     }
     Ok(l)
@@ -437,7 +446,9 @@ unsafe fn add(a: Ptr, from: &Path, name: &Path, out: &File, job: &Job) -> Res<()
         // pipes and sockets have no contents to keep
         return Ok(());
     }
-    let c = |p: &Path| CString::new(p.to_string_lossy().into_owned()).map_err(|_| Fault::Special);
+    // a name that is not text is read the way it is when unpacking, so that
+    // two such names stay two
+    let c = |p: &Path| CString::new(text(p.as_os_str().as_bytes())).map_err(|_| Fault::Special);
     struct Free(Ptr);
     impl Drop for Free {
         fn drop(&mut self) {

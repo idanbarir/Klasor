@@ -90,6 +90,8 @@ pub fn why(f: &Fault) -> String {
         Fault::NoModes => "f_modes",
         Fault::Closed => "f_closed",
         Fault::Unlike => "f_unlike",
+        Fault::Changed => "f_changed",
+        Fault::Huge => "f_huge",
         Fault::Command(m) => return format!("\n{}", format::isolate(m)),
         Fault::Io(e) => match e.kind() {
             PermissionDenied => "f_denied",
@@ -915,9 +917,28 @@ pub fn new_folder(w: &Rc<Win>) {
     if sealed(w, &[w.dir().join("x")]) {
         return;
     }
-    match Ops::user().new_folder(&w.dir(), tr("new_folder")) {
-        Ok(s) => made(w, s),
-        Err(e) => complain(w, &vec![(w.dir(), e)]),
+    let (o, dir) = (Ops::user(), w.dir());
+    quick(w, &w.dir(), move || o.new_folder(&dir, tr("new_folder")), new_there(w));
+}
+/// What is done at once on a drive waits for an answer from a server, and the
+/// window does not wait with it.
+fn quick<T: Send + 'static>(w: &Rc<Win>, at: &Path, f: impl FnOnce() -> T + Send + 'static, then: impl FnOnce(&Rc<Win>, T) + 'static) {
+    if !system::is_far(at) {
+        return then(w, f());
+    }
+    let w = w.clone();
+    glib::spawn_future_local(async move {
+        if let Ok(r) = gtk::gio::spawn_blocking(f).await {
+            then(&w, r)
+        }
+    });
+}
+fn new_there(w: &Rc<Win>) -> impl FnOnce(&Rc<Win>, Result<Step, Fault>) + 'static {
+    let dir = w.dir();
+    move |w, r| match r {
+        Ok(s) if w.dir() == dir => made(w, s),
+        Ok(s) => remember(vec![s]),
+        Err(e) => complain(w, &vec![(dir, e)]),
     }
 }
 /// What a new file can start as: Klasor's own blanks and the user's templates.
@@ -929,10 +950,8 @@ pub fn new_file(w: &Rc<Win>, at: &gtk::Widget, x: f64, y: f64) {
         let w = w.clone();
         item(icon, tr(k), "", move || {
             let name = format!("{}.{ext}", tr(&format!("{k}_name")));
-            match Ops::user().new_file(&w.dir(), &name, &crate::blank::make(ext)) {
-                Ok(s) => made(&w, s),
-                Err(e) => complain(&w, &vec![(w.dir(), e)]),
-            }
+            let (o, dir) = (Ops::user(), w.dir());
+            quick(&w, &w.dir(), move || o.new_file(&dir, &name, &crate::blank::make(ext)), new_there(&w));
         })
     }).collect();
     if let Some(dir) = system::templates() {
@@ -991,9 +1010,14 @@ pub fn rename(w: &Rc<Win>, p: PathBuf, name: String, shy: bool) {
     if p.file_name().is_some_and(|n| n.to_string_lossy() == name) || name.is_empty() {
         return;
     }
-    let p2 = p.clone();
-    let o = Ops::user();
-    careful(w, &[p], move |w| match o.rename(&p2, &name) {
+    careful(w, &[p.clone()], move |w| {
+        let (o, p, name) = (Ops::user(), p.clone(), name.clone());
+        let (o2, p2, p3) = (o.clone(), p.clone(), p.clone());
+        quick(w, &p2, move || o2.rename(&p, &name), move |w, r| renamed(w, &o, &p3, r, shy))
+    });
+}
+fn renamed(w: &Rc<Win>, o: &Ops, p2: &Path, r: Result<Step, Fault>, shy: bool) {
+    match r {
         Ok(s) => {
             let Step::Moved { to, .. } = &s else { return };
             let to = to.clone();
@@ -1001,7 +1025,7 @@ pub fn rename(w: &Rc<Win>, p: PathBuf, name: String, shy: bool) {
             vault::follow(std::slice::from_ref(&s));
             tags::save();
             // a new folder and its first name are undone together
-            let fresh = UNDO.with_borrow(|u| matches!(u.last().map(|l| &l.0[..]), Some([Step::Made { path }]) if *path == p2));
+            let fresh = UNDO.with_borrow(|u| matches!(u.last().map(|l| &l.0[..]), Some([Step::Made { path }]) if path == p2));
             if fresh {
                 UNDO.with_borrow_mut(|u| u.last_mut().unwrap().0 = vec![Step::Made { path: to.clone() }]);
                 w.toast(tr(if to.is_dir() { "done_folder" } else { "done_file" }));
@@ -1009,14 +1033,61 @@ pub fn rename(w: &Rc<Win>, p: PathBuf, name: String, shy: bool) {
                 remember(vec![s]);
                 w.toast_undo(tr("done_rename"));
             }
-            w.follow(&p2, &to);
+            w.follow(p2, &to);
             tell_fitted(w, &std::mem::take(&mut *o.fitted.lock().unwrap()));
             w.select_in(to.parent().unwrap(), vec![to.clone()]);
             w.all().iter().for_each(|t| t.shy.set(shy));
             w.files_changed();
         }
-        Err(e) => complain(w, &vec![(p2.clone(), e)]),
+        Err(e) => complain(w, &vec![(p2.into(), e)]),
+    }
+}
+
+/// A Klasor that ended in the middle of something left things in this folder:
+/// asks, once, whether to put them in order.
+pub fn tidy(w: &Rc<Win>, all: &[crate::files::Entry]) {
+    thread_local!(static ASKED: RefCell<HashSet<PathBuf>> = RefCell::default());
+    if w.pick.is_some() || !all.iter().any(|e| e.name.starts_with(".klasor-")) {
+        return;
+    }
+    let v: Vec<ops::Left> = all.iter().filter_map(|e| ops::left_behind(&e.path)).filter(|l| ASKED.with_borrow_mut(|a| a.insert(l.path.clone()))).collect();
+    if v.is_empty() {
+        return;
+    }
+    let d = Dialog::ask(&w.window, tr("left_title"), tr("left_note"));
+    let (old, part): (Vec<_>, Vec<_>) = v.iter().partition(|l| l.was.is_some());
+    for l in old.iter().take(6) {
+        let n = l.was.as_ref().map_or(String::new(), |n| n.to_string_lossy().into_owned());
+        d.body.append(&wrap_label(&trn("left_old", format::isolate(&n))));
+    }
+    if old.len() > 6 {
+        d.body.append(&label(&format::ltr(&format!("+{}", old.len() - 6))));
+    }
+    if !part.is_empty() {
+        d.body.append(&wrap_label(&trn("left_part", part.len())));
+    }
+    let (w2, v) = (w.clone(), Rc::new(Cell::new(v)));
+    d.go(tr("left_do"), move || {
+        let v = v.take();
+        run(&w2, tr("work_other").into(), |_| 0, move |o, j, _| {
+            let mut r = Report::default();
+            for l in &v {
+                match j.check().and_then(|_| o.bring_back(l)) {
+                    Ok(s) => r.steps.push(s),
+                    Err(e) => r.bad.push((l.path.clone(), e)),
+                }
+            }
+            r
+        }, |w, r| {
+            if !r.steps.is_empty() {
+                w.toast_undo(tr("left_done"));
+            }
+            remember(r.steps);
+            complain(w, &r.bad);
+        });
     });
+    d.button(tr("left_later"), "", || {});
+    d.window.present();
 }
 
 /// Many at once; undone together too.

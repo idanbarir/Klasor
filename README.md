@@ -56,10 +56,6 @@ Klasor is meant to need no getting used to: if you have ever used a file manager
 
 All of this lives in [`src/ops.rs`](src/ops.rs), with its tests.
 
-## Next
-
-Getting ready for 1.0.
-
 ## Install
 
 Needs GTK 4.14 or newer: Ubuntu 24.04, Zorin OS 18, Linux Mint 22, Debian 13, or later.

@@ -806,5 +806,14 @@
  "nw_busy": "Checking…",
  "nw_none": "This is the newest version",
  "nw_fail": "No answer from GitHub. Try again later",
- "ap_path": "Klasor lies in a place with a space or a special character in its name: {n}. Install it from the package, or move it to a folder with a plain name"
+ "ap_path": "Klasor lies in a place with a space or a special character in its name: {n}. Install it from the package, or move it to a folder with a plain name",
+ "f_changed": "It changed while this was being done. What changed stays where it was. Close the program that writes to it and try again",
+ "f_huge": "There are too many things in the archive",
+ "left_title": "Something was cut off in the middle",
+ "left_note": "Klasor ended before it had finished in this folder. What is left can be put in order, and that can be undone.",
+ "left_old": "Put aside, and gets its name back: {n}",
+ "left_part": "Copies that were not finished: {n}. They go to the trash",
+ "left_do": "Put in order",
+ "left_later": "Not now",
+ "left_done": "All in order"
 }

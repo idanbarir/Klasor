@@ -236,7 +236,6 @@ fn login_fields(b: &gtk::Box, user: &str) -> (gtk::Entry, gtk::PasswordEntry, gt
     describe(&p, tr("password"));
     b.append(&p);
     let keep = gtk::CheckButton::with_label(tr("sv_remember"));
-    keep.set_active(true);
     keep.set_margin_top(4);
     b.append(&keep);
     (u, p, keep)
