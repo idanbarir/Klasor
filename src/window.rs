@@ -4,7 +4,7 @@ use crate::config;
 use crate::files::Entry;
 use crate::i18n::{count, rtl, tr, trn};
 use crate::icons::Glyph;
-use crate::tab::{normal_zoom, set_view, view_of, State, Tab};
+use crate::tab::{lend, lend_none, normal_zoom, set_view, view_of, State, Tab};
 use crate::pick::{self, Kind, Pick};
 use crate::ui::*;
 use crate::ops::Ops;
@@ -705,6 +705,7 @@ impl Win {
             });
             m.connect_leave(move |_| w1.set(w1.get() + 1));
             b.add_controller(m);
+            self.tab_drag(&b, i);
             let w = self.clone();
             on_click(&b, 2, move |_, _, _, _| w.close_tab(i));
             let w = self.clone();
@@ -743,6 +744,73 @@ impl Win {
             glib::ControlFlow::Break
         });
     }
+    /// Pulling a tab sideways gives it another place in the row.
+    fn tab_drag(self: &Rc<Self>, b: &gtk::Box, i: usize) {
+        let g = gtk::GestureDrag::new();
+        // before its button, and before the title bar that moves the window
+        g.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let (w, to) = (Rc::downgrade(self), Rc::new(Cell::new(None::<usize>)));
+        let (w1, t) = (w.clone(), to.clone());
+        g.connect_drag_update(move |g, dx, _| {
+            let (Some(w), Some(b), Some((x, _))) = (w1.upgrade(), g.widget(), g.start_point()) else { return };
+            if w.tabs.borrow().len() < 2 || t.get().is_none() && dx.abs() < 10. {
+                return;
+            }
+            if t.get().is_none() {
+                g.set_state(gtk::EventSequenceState::Claimed);
+                b.add_css_class("held");
+                t.set(Some(i));
+            }
+            let row = w.ui().tabs.clone();
+            let Some(p) = b.compute_point(&row, &gtk::graphene::Point::new((x + dx) as f32, 0.)) else { return };
+            // it stands after every tab whose middle the pointer has passed
+            let mut rest = vec![];
+            let mut c = row.first_child();
+            while let Some(x) = c {
+                c = x.next_sibling();
+                if x != b {
+                    rest.push(x);
+                }
+            }
+            let passed = rest.iter().take_while(|x| x.compute_bounds(&row).is_some_and(|r| {
+                let mid = r.x() + r.width() / 2.;
+                if rtl() { p.x() < mid } else { p.x() > mid }
+            })).count();
+            if t.replace(Some(passed)) != Some(passed) {
+                row.reorder_child_after(&b, passed.checked_sub(1).map(|k| &rest[k]));
+            }
+            if let Some(s) = row.ancestor(gtk::ScrolledWindow::static_type()).and_downcast::<gtk::ScrolledWindow>() {
+                s.hadjustment().clamp_page(p.x() as f64 - 60., p.x() as f64 + 60.);
+            }
+        });
+        let (w1, t) = (w.clone(), to.clone());
+        g.connect_drag_end(move |_, _, _| {
+            if let (Some(w), Some(k)) = (w1.upgrade(), t.take()) {
+                // the row is drawn anew, with this tab in it
+                glib::idle_add_local_once(move || {
+                    w.move_tab(i, k);
+                    if w.on.get() == k { w.draw_tabs() } else { w.select_tab(k) }
+                });
+            }
+        });
+        g.connect_cancel(move |_, _| {
+            if let (Some(w), Some(_)) = (w.upgrade(), to.take()) {
+                glib::idle_add_local_once(move || w.draw_tabs());
+            }
+        });
+        b.add_controller(g);
+    }
+    /// Another place for a tab. The one in front stays in front.
+    fn move_tab(&self, from: usize, to: usize) {
+        let mut all = self.tabs.borrow_mut();
+        if from >= all.len() || to >= all.len() {
+            return;
+        }
+        let on = all[self.on.get()].clone();
+        let t = all.remove(from);
+        all.insert(to, t);
+        self.on.set(all.iter().position(|t| Rc::ptr_eq(t, &on)).unwrap());
+    }
     /// The tab strip lies outside the window's content, so its menus are
     /// anchored to the top of the content instead.
     fn menu_at(&self, at: &gtk::Widget, x: f64, _y: f64, rows: Vec<Row>) {
@@ -752,7 +820,7 @@ impl Win {
         let bx = base.compute_point(&self.window, &gtk::graphene::Point::zero()).map_or(0., |p| p.x() as f64);
         menu(&base, px - bx, 2., rows);
     }
-    fn chain(p: &Path) -> Vec<PathBuf> {
+    pub fn chain(p: &Path) -> Vec<PathBuf> {
         let mounts: Vec<PathBuf> = system::mounts().into_iter().map(|m| m.path).collect();
         let mut v = vec![];
         let mut p = Some(p);
@@ -783,7 +851,7 @@ impl Win {
                 ui.crumbs.append(&css(Glyph::sized(if rtl() { "back" } else { "fwd" }, 14), "dim"));
             }
             let (w, p2) = (self.clone(), p.clone());
-            let b = button("", Some(&system::title(&p)), "", move || { w.go(&p2); w.tab().focus() });
+            let b = button("", Some(&system::title(&p)), "", move || { w.go_on(&p2); w.tab().focus() });
             let p3 = p.clone();
             work::accept(self, &b, true, move || Some(p3.clone()).filter(|p| !system::is_recent(p)));
             let w = self.clone();
@@ -795,7 +863,7 @@ impl Win {
         }
     }
     /// What can be done with a folder of the path, without going there.
-    fn crumb_menu(self: &Rc<Self>, at: &gtk::Widget, x: f64, y: f64, p: &Path) {
+    pub fn crumb_menu(self: &Rc<Self>, at: &gtk::Widget, x: f64, y: f64, p: &Path) {
         if system::is_list(p) {
             return;
         }
@@ -959,7 +1027,7 @@ impl Win {
         s.connect_clicked(move |b| w.sort_menu(b));
         ui.act.append(&s);
         ui.act.append(&sep("vsep"));
-        for k in ["icons", "list", "details"] {
+        for k in ["icons", "list", "details", "columns"] {
             let w = self.clone();
             let x = button(k, (slim == 0).then_some(tr(k)), tr(k), move || w.set_kind(k));
             if v.view == k {
@@ -1085,6 +1153,7 @@ impl Win {
     fn set_kind(self: &Rc<Self>, k: &str) {
         let t = self.tab();
         t.save_widths();
+        lend_none();
         set_view(&t.dir(), |v| v.view = k.into());
         t.build(self);
         self.refresh();
@@ -1518,7 +1587,16 @@ impl Win {
         }
     }
     pub fn go(self: &Rc<Self>, p: &Path) {
+        lend(p, false);
         self.go_in(&self.tab(), p);
+    }
+    /// The same, from what is shown now: columns go on.
+    pub fn go_on(self: &Rc<Self>, p: &Path) {
+        self.lend(p);
+        self.go_in(&self.tab(), p);
+    }
+    fn lend(&self, p: &Path) {
+        lend(p, config::get(|c| c.per_folder) && self.tab().in_columns());
     }
     /// Takes every list that shows this folder, or one in it, home.
     pub fn leave(self: &Rc<Self>, p: &Path) {
@@ -1549,7 +1627,10 @@ impl Win {
         }
         if vault::is(p) {
             let t = t.clone();
-            return vault::enter(self, p, move |w, at| w.go_in(&t, at));
+            return vault::enter(self, p, move |w, at| {
+                lend(at, config::get(|c| c.per_folder) && t.in_columns());
+                w.go_in(&t, at)
+            });
         }
         if t.dir() != p || !t.query.borrow().is_empty() {
             t.save_widths();
@@ -1566,13 +1647,15 @@ impl Win {
     fn arrive(self: &Rc<Self>, t: &Rc<Tab>, select: Option<PathBuf>) {
         t.query.borrow_mut().clear();
         t.sel.unselect_all();
-        t.build(self);
+        t.first.set(false);
+        t.build_for(self, select.as_deref());
         t.load(self, select);
         let w = self.clone();
         glib::idle_add_local_once(move || w.show_tab());
     }
     pub fn go_to_file(self: &Rc<Self>, p: &Path) {
         let t = self.tab();
+        self.lend(p.parent().unwrap());
         let i = t.at.get() + 1;
         t.hist.borrow_mut().truncate(i);
         t.hist.borrow_mut().push(p.parent().unwrap().into());
@@ -1597,6 +1680,18 @@ impl Win {
             self.go_to_file(&d);
         }
     }
+    /// Into the marked folder, to its first file.
+    fn enter(self: &Rc<Self>) {
+        let t = self.tab();
+        match &t.selected()[..] {
+            [e] if e.is_dir => {
+                self.go_on(&e.path);
+                t.first.set(t.dir() == e.path);
+            }
+            [] if t.len() > 0 => t.go_to(0),
+            _ => {}
+        }
+    }
     fn search(self: &Rc<Self>, q: &str) {
         if self.quiet.get() {
             return;
@@ -1615,7 +1710,7 @@ impl Win {
     pub fn open_entry(self: &Rc<Self>, e: &Entry) {
         self.tab().slow.set(self.tab().slow.get() + 1);
         if e.is_dir {
-            return self.go(&e.path);
+            return self.go_on(&e.path);
         }
         if self.pick.is_some() {
             return pick::activate(self, e);
@@ -1625,7 +1720,7 @@ impl Win {
         }
         if pack::is_archive(&e.name) {
             match config::get(|c| c.archives.clone()).as_str() {
-                "look" => return self.go(&e.path),
+                "look" => return self.go_on(&e.path),
                 "app" => {}
                 _ => return work::extract_open(self, e.path.clone()),
             }
@@ -1992,6 +2087,13 @@ impl Win {
                 self.select_tab((self.on.get() + if shift { n - 1 } else { 1 }) % n);
                 return true;
             }
+            // as in browsers
+            if shift && matches!(key, K::Page_Up | K::Page_Down) {
+                let (i, n) = (self.on.get(), self.tabs.borrow().len());
+                self.move_tab(i, if key == K::Page_Up { i.saturating_sub(1) } else { (i + 1).min(n - 1) });
+                self.draw_tabs();
+                return true;
+            }
             match key {
                 K::plus | K::equal | K::KP_Add => self.zoom_by(1.),
                 K::minus | K::KP_Subtract => self.zoom_by(-1.),
@@ -2078,7 +2180,10 @@ impl Win {
             K::Delete | K::KP_Delete if shift => work::delete(self, self.paths()),
             K::Delete | K::KP_Delete => work::trash(self, self.paths()),
             K::BackSpace => self.up(),
-            K::Return | K::KP_Enter if in_files && self.tab().selected().len() > 1 => self.open_selected(),
+            K::Left | K::Right if in_files && !shift && self.tab().in_columns() => {
+                if (key == K::Right) != rtl() { self.enter() } else if Self::chain(&self.dir()).len() > 1 { self.up() }
+            }
+            K::Return | K::KP_Enter if in_files && !shift && self.tab().sel.selection().size() > self.pick.is_some() as u64 => self.open_selected(),
             _ if in_files => match key.to_unicode() {
                 Some(' ') => return self.tab().type_ahead(' ') || crate::look::open(self),
                 Some(c) if !c.is_control() => return self.tab().type_ahead(c),

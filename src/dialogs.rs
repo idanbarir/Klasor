@@ -1206,6 +1206,40 @@ impl Set {
         }
         self.body.append(&row);
     }
+    /// A scheme made from any colour.
+    fn own_palette(self: &Rc<Self>, now: &str) {
+        let c = gtk::ColorDialog::new();
+        c.set_with_alpha(false);
+        c.set_title(tr("own_color"));
+        let b = css(gtk::ColorDialogButton::new(Some(c)), "ownsw");
+        describe(&b, tr("own_color"));
+        b.set_valign(gtk::Align::Center);
+        match gtk::gdk::RGBA::parse(now).ok().filter(|_| now.starts_with('#')) {
+            Some(c) => {
+                b.set_rgba(&c);
+                b.add_css_class("on");
+            }
+            None => b.set_rgba(&gtk::gdk::RGBA::new(0.48, 0.29, 0.79, 1.)),
+        }
+        let s = self.clone();
+        b.connect_rgba_notify(move |b| {
+            let c = b.rgba();
+            let c = theme::hex([c.red(), c.green(), c.blue()].map(|v| v as f64));
+            let s = s.clone();
+            // this makes the page anew, with the button in it
+            glib::idle_add_local_once(move || s.change(|x| x.palette = c));
+        });
+        let row = hbox(10);
+        row.set_margin_top(10);
+        row.append(&b);
+        let v = vbox(0);
+        v.append(&label(tr("own_color")));
+        let n = css(wrap_label(tr("own_palette_note")), "dim small");
+        n.set_width_chars(36);
+        v.append(&n);
+        row.append(&v);
+        self.body.append(&row);
+    }
     fn row(&self, t: &str, w: &impl IsA<gtk::Widget>) {
         let h = css(hbox(16), "setrow");
         let l = wrap_label(t);
@@ -1271,6 +1305,7 @@ impl Set {
             row.append(&b);
         }
         self.body.append(&row);
+        self.own_palette(&c.palette);
         self.seg("s_text", c.text.to_string(), &[("14", tr("s_small")), ("15", tr("s_normal")), ("17", tr("s_large"))], |c, v| c.text = v.parse().unwrap());
     }
     fn files(self: &Rc<Self>) {
@@ -1282,7 +1317,7 @@ impl Set {
         let sample = glib::DateTime::from_local(2026, 12, 5, 12, 0, 0.).map_or(0, |d| d.to_unix());
         let dates = format::DATES.iter().map(|d| (d.to_string(), if *d == "rel" { tr("s_relative").into() } else { format::date(sample, d, false) })).collect();
         self.drop(tr("s_date"), &c.date, dates, |c, v| c.date = v.into());
-        self.drop(tr("s_defview"), &c.default_view, ["details", "list", "icons"].map(|k| (k.into(), tr(k).into())).into(), |c, v| {
+        self.drop(tr("s_defview"), &c.default_view, ["details", "list", "icons", "columns"].map(|k| (k.into(), tr(k).into())).into(), |c, v| {
             c.default_view = v.into();
             // forget nothing the user set for a folder; only the shared view follows
             if let Some(x) = c.views.get_mut("*") {

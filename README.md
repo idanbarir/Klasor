@@ -10,8 +10,9 @@ Klasor is meant to need no getting used to: if you have ever used a file manager
 
 ## What works
 
-- Tabs, with history, reopening and duplicating
-- Three views (icons, list, details), each folder remembering its own view, sorting and size
+- Tabs, with history, reopening and duplicating; drag them into any order
+- Four views (icons, list, details, columns), each folder remembering its own view, sorting and size
+- **Columns** show the whole way to a folder side by side, and what is in the marked one. The arrow keys walk through them
 - **Your own columns** in Details: created, last accessed, extension, location, owner, permissions and more, in any order, with or without the hour. The button over the end of the table opens the list
 - Sorting with folders first or mixed in, and grouping by day or type
 - **Your own sidebar**: lists of folders with your names, colors and icons, placed anywhere, above or below the system folders. Every built-in place can be shown or hidden
@@ -19,7 +20,7 @@ Klasor is meant to need no getting used to: if you have ever used a file manager
 - **New file** from a blank (text, Word, Excel, PowerPoint, Markdown; right to left in Hebrew) or from your own templates folder
 - **Two folders side by side** in any tab, with dragging, copying and moving between them; split tabs come back when Klasor opens again
 - **Compare two folders** and everything inside them: what is missing, what is newer, and copying it over in one click. A newer file is never replaced by an older one, and what is replaced goes to the trash
-- **Quick look** with Space: PDF, pictures, Word and OpenDocument texts, sheets (XLSX, ODS, CSV) as tables, sound, video and plain text, without opening an app
+- **Quick look** with Space: PDF, pictures, Word and OpenDocument texts, sheets (XLSX, ODS, CSV) as tables, the files in a ZIP or another archive, sound, video and plain text, without opening an app
 - **Your own actions** in the right-click menu: a command, the files it is for, and an icon. Ready-made ones convert pictures, save documents as PDF, join PDF files and more. New files get a free name, and can be taken back with undo
 - Permissions can be changed, for a folder with all that is in it too, and undone. AppImages run on double-click, once you allow it
 - **Tags** for files and folders: ready-made ones, and your own with any name, colour and icon. Find them in the sidebar or by typing `#name` in the search. They stay on a file that is moved, copied or renamed, in the attribute that other file managers use too (`user.xdg.tags`)
@@ -41,7 +42,7 @@ Klasor is meant to need no getting used to: if you have ever used a file manager
 - Search in a folder and everything inside it, by name or **inside the files**: Word, OpenDocument, PDF, spreadsheets, slides, e-books and plain text. Vowel points, accents and letter case make no difference, and Quick look opens where the words are. Words that are nearly the same are listed apart, below: with a typo, or in full or defective Hebrew spelling (שולחן, שלחן)
 - Open in the default app or another one, open in a terminal
 - English and Hebrew interface, fully right to left, and mixed-direction file names shown correctly
-- Light and dark, five color schemes, date formats, single or double click, and a right-click menu you can trim
+- Light and dark, five color schemes or one made from any color you pick, date formats, single or double click, and a right-click menu you can trim
 - Shortcuts that also work while a Hebrew or Arabic keyboard layout is active
 
 ## How it treats your files
@@ -79,6 +80,7 @@ cargo run --release
 |---|---|
 | Ctrl+T, Ctrl+W, Ctrl+Shift+T | New tab, close it, reopen it |
 | Ctrl+Tab, Ctrl+1…9 | Switch tabs |
+| Ctrl+Shift+PageUp, Ctrl+Shift+PageDown | Move the tab |
 | Alt+arrows, Backspace | Back, forward, up |
 | Ctrl+C, Ctrl+X, Ctrl+V | Copy, cut, paste |
 | Ctrl+Z, Ctrl+Y | Undo, redo |

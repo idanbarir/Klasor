@@ -3,12 +3,13 @@
 
 use crate::doc::{self, Align, Para};
 use crate::files::Entry;
-use crate::i18n::{rtl, tr, trn};
+use crate::i18n::{count, rtl, tr, trn};
+use crate::icons::FileIcon;
 use crate::sheet::Sheet;
 use crate::shot::{self, Line};
 use crate::ui::*;
 use crate::window::Win;
-use crate::{config, dialogs, facts, format, pdf, sheet, thumbs};
+use crate::{config, dialogs, facts, format, pack, pdf, sheet, thumbs};
 use gtk::prelude::*;
 use gtk::{gdk, glib, pango};
 use std::cell::{Cell, RefCell};
@@ -42,6 +43,8 @@ enum Found {
     Doc(Vec<Para>, bool),
     Pdf(Vec<(f64, f64)>, bool),
     Sheets(Vec<Sheet>),
+    /// What is in an archive, and in which order, with the depth of each.
+    Pack(Arc<Vec<pack::Item>>, Vec<(usize, usize)>),
     Note(&'static str),
 }
 
@@ -265,7 +268,12 @@ impl Look {
                 };
             }
             let e2 = e.clone();
-            let f = crate::pool::run(move || find(&e2, kind)).await;
+            // a large archive is read through; no longer than it is looked at
+            let stop: crate::files::Stop = Arc::new(AtomicBool::new(false));
+            if let Some(l) = l.upgrade() {
+                l.stop.replace(stop.clone());
+            }
+            let f = crate::pool::run(move || find(&e2, kind, &stop)).await;
             let Some(l) = l.upgrade() else { return };
             l.ready();
             match f {
@@ -273,6 +281,7 @@ impl Look {
                 Some(Found::Doc(v, more)) => l.text(more, false, |b| fill(b, &v)),
                 Some(Found::Pdf(v, more)) => l.pdf(&e, v, more),
                 Some(Found::Sheets(v)) => l.sheets(v),
+                Some(Found::Pack(v, order)) => l.pack(v, order),
                 Some(Found::Note(n)) => l.card(&e, n),
                 None => l.card(&e, "look_none"),
             }
@@ -350,6 +359,54 @@ impl Look {
             f.play();
         }
         self.media.replace(Some(f));
+    }
+    /// The names in an archive, as a tree.
+    fn pack(&self, v: Arc<Vec<pack::Item>>, order: Vec<(usize, usize)>) {
+        let files = || order.iter().map(|x| &v[x.0]).filter(|i| i.what != pack::What::Dir);
+        let mut sum = vec![count("pack_file1", "pack_files", files().count()), format::size(files().map(|i| i.size).sum())];
+        if files().any(|i| i.locked) {
+            sum.push(tr("look_pack_lock").into());
+        }
+        let rows = gtk::StringList::new(&[]);
+        // the text is not used: a row is its number
+        rows.splice(0, 0, &vec![""; order.len()]);
+        let f = gtk::SignalListItemFactory::new();
+        f.connect_setup(|_, o| {
+            let h = css(hbox(10), "packrow");
+            h.append(&FileIcon::new(22));
+            let n = name_label("");
+            n.set_hexpand(true);
+            h.append(&n);
+            h.append(&css(label(""), "dim small"));
+            o.downcast_ref::<gtk::ListItem>().unwrap().set_child(Some(&h));
+        });
+        f.connect_bind(move |_, o| {
+            let li = o.downcast_ref::<gtk::ListItem>().unwrap();
+            let Some((i, deep)) = order.get(li.position() as usize) else { return };
+            let i = &v[*i];
+            let dir = i.what == pack::What::Dir;
+            let name = i.path.file_name().unwrap_or_default().to_string_lossy();
+            let h = li.child().unwrap();
+            let ic = h.first_child().and_downcast::<FileIcon>().unwrap();
+            // names stay in sight, however deep
+            ic.set_margin_start(24 * (*deep).min(12) as i32);
+            if dir { ic.set_dir() } else { ic.set_file(&format::ext(&name), None) }
+            let n = ic.next_sibling().and_downcast::<gtk::Label>().unwrap();
+            n.set_text(&format::name(&name, dir, true));
+            n.set_tooltip_text(Some(&i.path.to_string_lossy()));
+            h.last_child().and_downcast::<gtk::Label>().unwrap().set_text(&if dir { String::new() } else { format::size(i.size) });
+            li.set_accessible_label(&name);
+        });
+        let list = css(gtk::ListView::new(Some(gtk::NoSelection::new(Some(rows))), Some(f)), "packlist");
+        describe(&list, tr("look_pack"));
+        let s = gtk::ScrolledWindow::new();
+        s.set_hscrollbar_policy(gtk::PolicyType::Never);
+        s.set_vexpand(true);
+        s.set_child(Some(&list));
+        let all = vbox(0);
+        all.append(&s);
+        all.append(&css(gtk::Label::new(Some(&sum.join("   ·   "))), "lookfoot"));
+        self.put(&all, Some(&s));
     }
     fn sheets(self: &Rc<Self>, v: Vec<Sheet>) {
         let all = vbox(0);
@@ -677,7 +734,7 @@ fn every(w: &gtk::Widget, f: &dyn Fn(&gtk::Widget)) {
     }
 }
 /// Reads the file; runs aside.
-fn find(e: &Entry, kind: &str) -> Found {
+fn find(e: &Entry, kind: &str, stop: &AtomicBool) -> Found {
     let ext = e.ext();
     match ext.as_str() {
         "pdf" => return pdf::pages(&e.path).map_or(Found::Note("look_locked"), |(v, m)| Found::Pdf(v, m)),
@@ -690,6 +747,17 @@ fn find(e: &Entry, kind: &str) -> Found {
             }
         }
         _ => {}
+    }
+    if pack::is_archive(&e.name) {
+        return match pack::list(&e.path, stop) {
+            Ok(v) if v.is_empty() => Found::Note("look_pack_empty"),
+            Ok(v) => {
+                let t = pack::tree(&v);
+                Found::Pack(v, t)
+            }
+            Err(crate::ops::Fault::Password | crate::ops::Fault::Locked) => Found::Note("look_pack_locked"),
+            Err(_) => Found::Note("f_archive"),
+        };
     }
     let known = matches!(kind, "k_text" | "k_code" | "k_web");
     // a file of an unknown kind may still be text

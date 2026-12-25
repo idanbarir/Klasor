@@ -45,6 +45,7 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
         ("Ctrl+T  Ctrl+W", "sh_tab"),
         ("Ctrl+Shift+T", "sh_reopen"),
         ("Ctrl+Tab  Ctrl+1–9", "sh_switch"),
+        ("Ctrl+Shift+PgUp  Ctrl+Shift+PgDn", "sh_move_tab"),
         ("F3", "sh_split"),
         ("Tab", "sh_other"),
         ("Shift+F3", "cmp_sides"),

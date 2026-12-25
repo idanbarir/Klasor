@@ -1,5 +1,6 @@
 //! One tab: its folder, history, selection and the view of its files.
 
+use crate::cols::{self, Known, Strip};
 use crate::config::{self, View};
 use crate::files::{self, Entry, Loaded, Stop};
 use crate::i18n::{count, tr, trn};
@@ -72,6 +73,22 @@ pub struct Tab {
     percent: Cell<i32>,
     /// Widths of the columns at 100%.
     widths: RefCell<HashMap<String, f64>>,
+    /// The columns around the list, in that view.
+    strip: RefCell<Option<Rc<Strip>>>,
+    /// The folder that `all` was read from, if not a search.
+    have: RefCell<Option<PathBuf>>,
+    /// Marks the first file once the folder is read.
+    pub first: Cell<bool>,
+}
+
+// Folders that were entered from columns are shown in columns too, whatever
+// their own view is. That lasts while one goes on from there.
+thread_local!(static LENT: RefCell<HashSet<PathBuf>> = RefCell::default());
+pub fn lend(p: &Path, on: bool) {
+    LENT.with(|l| if on { l.borrow_mut().insert(p.into()) } else { l.borrow_mut().remove(p) });
+}
+pub fn lend_none() {
+    LENT.take();
 }
 
 /// The recent files keep a view of their own in any case: by last use. So do
@@ -79,8 +96,16 @@ pub struct Tab {
 fn view_key(c: &config::Config, p: &Path) -> String {
     if c.per_folder || system::is_list(p) { p.to_string_lossy().into_owned() } else { "*".into() }
 }
-/// How a folder is shown: its own memory, or the defaults.
+/// How a folder is shown now.
 pub fn view_of(p: &Path) -> View {
+    let mut v = own_view(p);
+    if !system::is_list(p) && LENT.with(|l| l.borrow().contains(p)) {
+        v.view = "columns".into();
+    }
+    v
+}
+/// Its own memory, or the defaults.
+fn own_view(p: &Path) -> View {
     config::get(|c| {
         let key = view_key(c, p);
         if let Some(v) = c.views.get(&key) {
@@ -94,7 +119,7 @@ pub fn view_of(p: &Path) -> View {
     })
 }
 pub fn set_view(p: &Path, f: impl FnOnce(&mut View)) {
-    let mut v = view_of(p);
+    let mut v = own_view(p);
     f(&mut v);
     config::set(|c| {
         if c.views.len() > 500 {
@@ -106,7 +131,7 @@ pub fn set_view(p: &Path, f: impl FnOnce(&mut View)) {
     });
 }
 
-fn entry(o: &glib::Object) -> Entry {
+pub fn entry(o: &glib::Object) -> Entry {
     o.downcast_ref::<glib::BoxedAnyObject>().unwrap().borrow::<Entry>().clone()
 }
 /// The size a folder starts with.
@@ -122,11 +147,25 @@ fn text_percent(v: &View) -> i32 {
     let p = if z < 64. { 100. - (64. - z) * 0.7 } else if z <= calm { 100. } else { 100. + (z - calm) * if v.view == "icons" { 0.7 } else { 0.8 } };
     (p / 5.).round() as i32 * 5
 }
-fn scaled(w: f64, percent: i32) -> i32 {
+pub fn scaled(w: f64, percent: i32) -> i32 {
     (w * percent as f64 / 100.).round() as i32
 }
-fn icon_px(v: &View) -> i32 {
+pub fn icon_px(v: &View) -> i32 {
     if v.view == "icons" { v.zoom } else { (v.zoom as f64 * 0.4 + 2.).round() as i32 }
+}
+
+/// Replaces only the part of the list that differs. Says if there was any.
+pub fn renew(store: &gio::ListStore, l: &[Entry]) -> bool {
+    let n = store.n_items() as usize;
+    let same = |i: usize, e: &Entry| store.item(i as u32).is_some_and(|o| o.downcast_ref::<glib::BoxedAnyObject>().unwrap().borrow::<Entry>().same(e));
+    let pre = l.iter().take(n).enumerate().take_while(|(i, e)| same(*i, e)).count();
+    let post = l[pre..].iter().rev().take(n - pre).enumerate().take_while(|(i, e)| same(n - 1 - i, e)).count();
+    if pre + post == n && n == l.len() {
+        return false;
+    }
+    let new: Vec<_> = l[pre..l.len() - post].iter().map(|e| glib::BoxedAnyObject::new(e.clone())).collect();
+    store.splice(pre as u32, (n - pre - post) as u32, &new);
+    true
 }
 
 /// The box of a cell that has the name in it, beside the icon.
@@ -134,7 +173,7 @@ fn texts_in(c: &gtk::Box) -> Option<gtk::Box> {
     c.first_child()?.next_sibling().and_downcast()
 }
 
-type Tasks = Rc<RefCell<HashMap<gtk::ListItem, Vec<glib::JoinHandle<()>>>>>;
+pub type Tasks = Rc<RefCell<HashMap<gtk::ListItem, Vec<glib::JoinHandle<()>>>>>;
 
 impl Tab {
     pub fn new(p: PathBuf) -> Rc<Tab> {
@@ -241,7 +280,17 @@ impl Tab {
             takes: Cell::new(false),
             percent: Cell::new(100),
             widths: RefCell::default(),
+            strip: RefCell::default(),
+            have: RefCell::default(),
+            first: Cell::new(false),
         })
+    }
+    pub fn strip(&self) -> Option<Rc<Strip>> {
+        self.strip.borrow().clone()
+    }
+    /// Are there columns around the list now?
+    pub fn in_columns(&self) -> bool {
+        self.strip.borrow().as_ref().is_some_and(|s| !s.alone())
     }
     pub fn dir(&self) -> PathBuf {
         self.hist.borrow()[self.at.get()].clone()
@@ -298,10 +347,14 @@ impl Tab {
             if on { b.add_css_class("on") } else { b.remove_css_class("on") }
         }
         self.seek_note.set_text("");
+        if let Some(s) = self.strip() {
+            s.set_alone(!q.is_empty() || system::is_list(&dir));
+            s.load();
+        }
         let (tab, win, my) = (self.clone(), w.clone(), stop.clone());
         if q.is_empty() || recent || tagged.is_some() {
             let (tx, rx) = async_channel::unbounded();
-            let d = dir.clone();
+            let (d, d2) = (dir.clone(), dir.clone());
             // the list is read here, as GTK wants; the files on the thread
             let list = recent.then(|| system::recent().unwrap_or_default());
             let (known, listed) = (crate::tags::known(), recent || tagged.is_some());
@@ -313,7 +366,7 @@ impl Tab {
                         files::tagged(&known, &names, under.as_deref(), &rest, near, &stop, send)
                     }
                     Some(l) => files::recent(l, &q, near, &stop, send),
-                    None => files::load(&d, &stop, send),
+                    None => files::load(&d2, &stop, send),
                 }
             });
             glib::spawn_future_local(async move {
@@ -329,6 +382,7 @@ impl Tab {
                         Loaded::Broken => (vec![], State::Broken),
                     };
                     tab.all.replace(v);
+                    tab.have.replace(Some(d.clone()).filter(|_| !listed));
                     tab.state.set(s);
                     tab.show(&win);
                     if let Some(p) = &select {
@@ -343,6 +397,7 @@ impl Tab {
         } else {
             self.monitor.take();
             self.all.borrow_mut().clear();
+            self.have.take();
             let (tx, rx) = async_channel::unbounded();
             if inside {
                 let seen: Arc<AtomicU64> = Arc::default();
@@ -441,19 +496,15 @@ impl Tab {
         if !self.inside() {
             self.seek_note.set_text(&if near > 0 { count("near1", "nears", near) } else { String::new() });
         }
-        let n = self.store.n_items() as usize;
-        let same = |i: usize, e: &Entry| self.store.item(i as u32).is_some_and(|o| o.downcast_ref::<glib::BoxedAnyObject>().unwrap().borrow::<Entry>().same(e));
-        let pre = l.iter().take(n).enumerate().take_while(|(i, e)| same(*i, e)).count();
-        let post = l[pre..].iter().rev().take(n - pre).enumerate().take_while(|(i, e)| same(n - 1 - i, e)).count();
-        if pre + post < n || pre + post < l.len() {
-            let keep: HashSet<PathBuf> = self.selected().into_iter().map(|e| e.path).collect();
-            let new: Vec<_> = l[pre..l.len() - post].iter().map(|e| glib::BoxedAnyObject::new(e.clone())).collect();
-            self.store.splice(pre as u32, (n - pre - post) as u32, &new);
-            if !keep.is_empty() {
-                let (s, m) = (gtk::Bitset::new_empty(), gtk::Bitset::new_range(0, l.len() as u32));
-                l.iter().enumerate().filter(|(_, e)| keep.contains(&e.path)).for_each(|(i, _)| { s.add(i as u32); });
-                self.sel.set_selection(&s, &m);
-            }
+        let keep: HashSet<PathBuf> = self.selected().into_iter().map(|e| e.path).collect();
+        if renew(&self.store, &l) && !keep.is_empty() {
+            let (s, m) = (gtk::Bitset::new_empty(), gtk::Bitset::new_range(0, l.len() as u32));
+            l.iter().enumerate().filter(|(_, e)| keep.contains(&e.path)).for_each(|(i, _)| { s.add(i as u32); });
+            self.sel.set_selection(&s, &m);
+        }
+        if let Some(s) = self.strip() {
+            s.show();
+            s.follow();
         }
         self.message(l.is_empty());
         w.tab_changed(self);
@@ -470,6 +521,8 @@ impl Tab {
         // headings that come and go with what is found
         if let Some(cv) = self.scroll.child().and_downcast::<gtk::ColumnView>() {
             cv.set_header_factory(on.then(Self::header).as_ref());
+        } else if let Some(lv) = self.scroll.child().and_downcast::<gtk::ListView>() {
+            lv.set_header_factory(on.then(Self::header).as_ref());
         }
     }
     /// The heading over a group: its name and how many are in it.
@@ -508,7 +561,10 @@ impl Tab {
             _ if self.tagged().is_some() => (tr("tg_empty"), tr("tg_empty_note")),
             _ => (tr("empty"), ""),
         };
-        self.empty.append(&css(gtk::Label::new(Some(a)), "title"));
+        // a column says it as quietly as those beside it
+        let small = self.in_columns();
+        self.empty.set_margin_top(if small { 24 } else { 110 });
+        self.empty.append(&css(if small { wrap_label(a) } else { label(a) }, if small { "dim" } else { "title" }));
         if !b.is_empty() {
             self.empty.append(&css(gtk::Label::new(Some(b)), "dim"));
         }
@@ -518,6 +574,9 @@ impl Tab {
         self.after.replace(Some((p, rename)));
     }
     fn settle(self: &Rc<Self>, w: &Rc<Win>) {
+        if self.first.take() && self.len() > 0 && self.after.borrow().is_none() {
+            return self.go_to(0);
+        }
         let Some((p, rename)) = self.after.take() else { return };
         let want: HashSet<&PathBuf> = p.iter().collect();
         let hits: Vec<u32> = (0..self.len()).filter(|i| self.item(*i).is_some_and(|e| want.contains(&e.path))).collect();
@@ -667,6 +726,9 @@ impl Tab {
         let px = icon_px(v);
         self.icons.borrow_mut().retain(|i| i.upgrade().map(|i| i.set_size(px)).is_some());
         self.scale_text(v);
+        if let Some(s) = self.strip() {
+            s.scale(text_percent(v), px);
+        }
     }
     fn scale_text(&self, v: &View) {
         let (old, new) = (self.percent.get(), text_percent(v));
@@ -704,7 +766,12 @@ impl Tab {
 
     /// Builds the view the folder asks for.
     pub fn build(self: &Rc<Self>, w: &Rc<Win>) {
+        self.build_for(w, None);
+    }
+    /// The same, on the way to a file that will be marked.
+    pub fn build_for(self: &Rc<Self>, w: &Rc<Win>, select: Option<&Path>) {
         let v = view_of(&self.dir());
+        let was = self.have.borrow().clone().map(|dir| Known { dir, all: self.all.borrow().clone(), y: self.scroll.vadjustment().value() });
         self.icons.borrow_mut().clear();
         self.cells.borrow_mut().clear();
         self.wired.borrow_mut().clear();
@@ -735,12 +802,14 @@ impl Tab {
                 cv.set_header_factory(Some(&Self::header()));
             }
             cv.upcast()
-        } else if v.view == "list" && v.group != "none" {
+        } else if v.view == "columns" || v.view == "list" && v.group != "none" {
             // the grid has no headings in this GTK, so a grouped list is one column
             let lv = gtk::ListView::new(Some(self.sel.clone()), Some(self.factory(w, &v, &tasks)));
             lv.set_single_click_activate(single);
             lv.set_enable_rubberband(true);
-            lv.set_header_factory(Some(&Self::header()));
+            if v.group != "none" || self.heads.section_sorter().is_some() {
+                lv.set_header_factory(Some(&Self::header()));
+            }
             lv.connect_activate(move |_, i| act(i));
             css(lv, "rows").upcast()
         } else {
@@ -753,6 +822,7 @@ impl Tab {
         };
         describe(&child, tr("files"));
         self.scroll.set_child(Some(&child));
+        self.surround(w, &v, was, select);
         let win = w.clone();
         let old = self.scroll.observe_controllers();
         let mine: Vec<gtk::EventController> = (0..old.n_items()).filter_map(|i| old.item(i).and_downcast()).filter(|c: &gtk::EventController| c.name().as_deref() == Some("bg")).collect();
@@ -788,7 +858,56 @@ impl Tab {
                 self.drags();
             }
             let t = Rc::downgrade(self);
+            self.sel.connect_selection_changed(move |_, _, _| if let Some(s) = t.upgrade().and_then(|t| t.strip()) { s.follow() });
+            let t = Rc::downgrade(self);
             crate::work::accept(w, &self.scroll, false, move || t.upgrade().filter(|t| t.query.borrow().is_empty()).map(|t| t.dir()).filter(|d| !system::is_recent(d)));
+        }
+    }
+
+    /// Puts the columns around the list, or takes them away.
+    fn surround(self: &Rc<Self>, w: &Rc<Win>, v: &View, was: Option<Known>, select: Option<&Path>) {
+        let old = self.strip();
+        if v.view != "columns" {
+            if let Some(s) = old {
+                self.strip.take();
+                s.let_go(&self.root);
+                self.pane.remove(&s.outer);
+                self.root.set_size_request(-1, -1);
+                self.scroll.set_hscrollbar_policy(gtk::PolicyType::Automatic);
+                self.pane.append(&self.root);
+            }
+            return;
+        }
+        let s = old.unwrap_or_else(|| {
+            let s = Strip::new(self, w);
+            self.pane.remove(&self.root);
+            // names are shortened to the width of their column
+            self.scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
+            s.take_in(&self.root);
+            self.pane.append(&s.outer);
+            self.strip.replace(Some(s.clone()));
+            s
+        });
+        let dir = self.dir();
+        s.set_alone(!self.query.borrow().trim().is_empty() || system::is_list(&dir));
+        s.scale(text_percent(v), icon_px(v));
+        // what the columns know is shown at once, so that nothing flickers
+        let known = s.known(&dir);
+        let list = |all: &[Entry]| select.filter(|p| all.iter().any(|e| e.path == **p && e.is_dir && !e.vault)).map(|p| p.to_path_buf());
+        let next = known.as_ref().and_then(|k| list(&k.all));
+        let here = was.as_ref().is_some_and(|k| k.dir == dir);
+        s.sync(was, next.as_deref());
+        if here || s.alone() {
+            return;
+        }
+        let (all, y) = known.map_or((vec![], 0.), |k| (k.all, k.y));
+        self.all.replace(all);
+        self.have.take();
+        self.state.set(State::Loading);
+        self.show(w);
+        cols::scroll_later(&self.scroll, y);
+        if let Some(p) = select {
+            self.reveal(p);
         }
     }
 
@@ -869,6 +988,11 @@ impl Tab {
         let (t, h, l, win) = (self.clone(), holds.clone(), li.downgrade(), w.clone());
         press.connect_pressed(move |g, n, x, y| {
             t.slow.set(t.slow.get() + 1);
+            if let Some(e) = l.upgrade().and_then(|l| t.item(l.position())).filter(|e| cols::second_click(&e.path)) {
+                let win = win.clone();
+                glib::idle_add_local_once(move || win.open_entry(&e));
+                return;
+            }
             // a single click on the name of the one marked file renames it
             let on_name = || {
                 let c = g.widget()?.downcast::<gtk::Box>().ok()?;
@@ -898,7 +1022,7 @@ impl Tab {
             e.is_dir.then_some(e.path)
         });
     }
-    fn fill_icon(&self, ic: &FileIcon, e: &Entry, px: i32) -> Option<glib::JoinHandle<()>> {
+    pub fn fill_icon(&self, ic: &FileIcon, e: &Entry, px: i32) -> Option<glib::JoinHandle<()>> {
         ic.set_size(px);
         if e.is_dir {
             if e.vault { ic.set_vault() } else { ic.set_dir() }
@@ -943,7 +1067,7 @@ impl Tab {
                 css(vbox(6), "tile")
             } else {
                 name.set_hexpand(true);
-                css(hbox(10), if kind == "list" { "lrow" } else { "namecell" })
+                css(hbox(10), if kind != "details" { "lrow" } else { "namecell" })
             };
             if c.has_css_class("namecell") && !tab.half.get() {
                 // however many columns there are, names stay readable
@@ -963,6 +1087,9 @@ impl Tab {
             marks.set_halign(if kind == "icons" { gtk::Align::Center } else { gtk::Align::End });
             marks.set_visible(false);
             c.append(&marks);
+            if kind == "columns" {
+                c.append(&cols::on_glyph());
+            }
             // the full name appears only where it did not fit
             name.set_has_tooltip(true);
             let l = li.downgrade();
@@ -1014,6 +1141,9 @@ impl Tab {
             }
             if let Some(m) = texts.next_sibling().and_downcast::<gtk::Box>() {
                 crate::tagging::marks(&m, &e.tags);
+                if let Some(g) = m.next_sibling() {
+                    g.set_visible(e.is_dir);
+                }
             }
             li.set_accessible_label(&e.name);
             if let Some(h) = tab.fill_icon(&ic, &e, icon_px(&view_of(&tab.dir()))) {
@@ -1179,6 +1309,9 @@ impl Tab {
     pub fn redraw(&self) {
         icons::reset();
         self.icons.borrow().iter().filter_map(|i| i.upgrade()).for_each(|i| i.queue_draw());
+        if let Some(s) = self.strip() {
+            s.redraw();
+        }
     }
 }
 fn is_time(id: &str) -> bool {
@@ -1224,7 +1357,7 @@ fn choose_columns(w: &Rc<Win>, at: &gtk::Button) {
     });
     p.popup();
 }
-fn drop_tasks(ts: &Tasks, o: &glib::Object) {
+pub fn drop_tasks(ts: &Tasks, o: &glib::Object) {
     if let Some(v) = ts.borrow_mut().remove(o.downcast_ref::<gtk::ListItem>().unwrap()) {
         v.into_iter().for_each(|h| h.abort());
     }
@@ -1237,7 +1370,7 @@ mod tests {
     fn text_follows_the_size() {
         let p = |view: &str, zoom| text_percent(&View { view: view.into(), zoom, ..View::default() });
         assert_eq!((p("details", 64), p("list", 64), p("icons", 64), p("icons", 110)), (100, 100, 100, 100));
-        for v in ["details", "list", "icons"] {
+        for v in ["details", "list", "icons", "columns"] {
             let all: Vec<i32> = (40..=160).map(|z| p(v, z)).collect();
             assert!(all.windows(2).all(|w| w[0] <= w[1]), "{v} never jumps back");
             assert!(*all.first().unwrap() >= 80 && *all.last().unwrap() <= 180 && all.iter().all(|x| (80..=180).contains(x) && x % 5 == 0));

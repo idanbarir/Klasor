@@ -51,6 +51,7 @@ fn line(name: &str) -> &'static str {
         "sort" => "M7 5v14M4 16l3 3 3-3M13 7h7M13 12h5M13 17h3",
         "icons" => "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z",
         "list" => "M4 6h5M4 12h5M4 18h5M14 6h6M14 12h6M14 18h6",
+        "columns" => "M5 5v14M12 5v14M19 5v14",
         "details" => "M4 6h16M4 12h16M4 18h16",
         "info" => "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 11v6M12 7v1",
         "ok" => "M5 12l5 5 9-10",

@@ -1,6 +1,7 @@
 //! Klasor, a file manager for Linux.
 
 mod blank;
+mod cols;
 mod compare;
 mod config;
 mod desktop;

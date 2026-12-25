@@ -3,7 +3,7 @@
 //! where it goes, and what is packed is written into a file `ops` has opened.
 
 use crate::ops::{Fault, Job};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::fs::File;
 use std::io::{self, Read};
@@ -330,6 +330,26 @@ pub fn list(file: &Path, stop: &AtomicBool) -> Res<Arc<Vec<Item>>> {
     }
     Ok(l)
 }
+/// The items as a tree: which one, and how deep, folders before files. Of
+/// several with one name only the last, as when they are unpacked.
+pub fn tree(l: &[Item]) -> Vec<(usize, usize)> {
+    let mut last: HashMap<&Path, usize> = HashMap::new();
+    l.iter().enumerate().for_each(|(i, x)| { last.insert(&x.path, i); });
+    let mut under: HashMap<&Path, Vec<usize>> = HashMap::new();
+    for (p, i) in last {
+        under.entry(p.parent().unwrap_or(Path::new(""))).or_default().push(i);
+    }
+    // the first one is taken from the end
+    let name = |i: usize| gtk::glib::FilenameCollationKey::from(&*l[i].path.file_name().unwrap_or_default().to_string_lossy());
+    under.values_mut().for_each(|v| v.sort_by_cached_key(|i| std::cmp::Reverse((l[*i].what != What::Dir, name(*i)))));
+    let mut todo: Vec<(usize, usize)> = under.remove(Path::new("")).unwrap_or_default().into_iter().map(|i| (i, 0)).collect();
+    let mut out = vec![];
+    while let Some((i, deep)) = todo.pop() {
+        out.push((i, deep));
+        todo.extend(under.remove(l[i].path.as_path()).unwrap_or_default().into_iter().map(|i| (i, deep + 1)));
+    }
+    out
+}
 /// What is already known about a path inside an archive, without reading it.
 pub fn recall(p: &Path) -> Option<Item> {
     let (file, inner) = split(p)?;
@@ -469,6 +489,15 @@ unsafe fn add(a: Ptr, from: &Path, name: &Path, out: &File, job: &Job) -> Res<()
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_tree_of_the_names() {
+        let it = |p: &str, what: What| Item { path: p.into(), what, size: 1, mtime: 0, run: false, locked: false };
+        let l = [it("b.txt", What::File), it("a/x/10.txt", What::File), it("a/x/2.txt", What::File), it("a", What::Dir), it("a/y.txt", What::File), it("a/x", What::Dir), it("b.txt", What::File), it("א", What::Dir)];
+        let v: Vec<String> = tree(&l).into_iter().map(|(i, d)| format!("{d} {}", l[i].path.display())).collect();
+        assert_eq!(v, ["0 a", "1 a/x", "2 a/x/2.txt", "2 a/x/10.txt", "1 a/y.txt", "0 א", "0 b.txt"]);
+        assert_eq!(tree(&l).last().unwrap().0, 6);
+        assert!(tree(&[]).is_empty());
+    }
     #[test]
     fn names() {
         assert!(is_archive("a.ZIP") && is_archive("a.tar.gz") && !is_archive(".zip") && !is_archive("a.docx"));

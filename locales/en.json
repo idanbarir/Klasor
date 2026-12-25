@@ -785,5 +785,13 @@
  "merge_none": "Everything is already there",
  "paste_pic": "Paste the picture as a file",
  "pic_name": "Picture",
- "pic_none": "The picture could not be read"
+ "pic_none": "The picture could not be read",
+ "look_pack": "What is in the archive",
+ "look_pack_empty": "The archive is empty",
+ "look_pack_locked": "The archive is locked, its names too. A password is needed to look inside",
+ "look_pack_lock": "Locked with a password",
+ "pack_file1": "1 file",
+ "pack_files": "{n} files",
+ "own_palette_note": "Folders get this color. In the rest of the window its shade is adjusted, so that text stays easy to read.",
+ "sh_move_tab": "Move the tab (or drag it)"
 }
