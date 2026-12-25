@@ -278,6 +278,9 @@ impl Look {
             }
         });
     }
+    fn terms(&self) -> crate::find::Terms {
+        self.terms.as_found(self.entry.borrow().near)
+    }
     /// The content is here: the spinner that waits is not needed.
     fn ready(&self) {
         if let Some(h) = self.work.borrow().first() {
@@ -393,7 +396,7 @@ impl Look {
         }
         self.put(&all, None);
         // to the sheet where the words were found
-        let first = (!self.terms.none()).then(|| v.iter().position(|s| crate::grid::Content::hit(s, &self.terms).is_some())).flatten();
+        let first = (!self.terms.none()).then(|| v.iter().position(|s| crate::grid::Content::hit(s, &self.terms()).is_some())).flatten();
         go(first.unwrap_or(0));
         let n = v.len() as i32;
         self.turn.replace(Some(Box::new(move |d| go((now.get() as i32 + d).clamp(0, n - 1) as usize))));
@@ -404,7 +407,7 @@ impl Look {
             l.set_vexpand(true);
             return l.upcast();
         }
-        let p = crate::grid::show(s, &self.terms);
+        let p = crate::grid::show(s, &self.terms());
         if let Some(g) = p.child() {
             describe(&g, tr("look_table"));
         }
@@ -452,7 +455,7 @@ impl Look {
         let b = v.buffer();
         b.place_cursor(&b.start_iter());
         if !self.terms.none() {
-            let spans = self.terms.spans(&b.text(&b.start_iter(), &b.end_iter(), true));
+            let spans = self.terms().spans(&b.text(&b.start_iter(), &b.end_iter(), true));
             let t = gtk::TextTag::new(None);
             let (back, ink) = if crate::theme::dark() { ("#6b5510", "#ffffff") } else { ("#ffe38a", "#1c1c1c") };
             t.set_background(Some(back));

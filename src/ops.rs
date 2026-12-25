@@ -9,6 +9,7 @@
 //!   interrupted copy never looks like a finished one.
 //! * Moving to another drive removes the original only after the whole copy is
 //!   written to the disk, read back and compared.
+//! * What a drive does not take in a name is replaced, and the user is told.
 //! * Every change is recorded as a `Step`, and undoing never destroys data:
 //!   what undo takes away goes to the trash.
 
@@ -22,6 +23,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Risk {
@@ -131,6 +133,11 @@ pub struct Ops {
     system: &'static [&'static str],
     /// Read a moved file back and compare it before the original goes.
     pub check: bool,
+    /// The folder that was last asked about, and whether it is on a drive
+    /// that takes only the names that Windows takes.
+    strict: Arc<Mutex<Option<(PathBuf, bool)>>>,
+    /// Names that had to change for their new drive: before, and now.
+    pub fitted: Arc<Mutex<Vec<(String, String)>>>,
 }
 
 pub fn exists(p: &Path) -> bool {
@@ -195,6 +202,58 @@ fn placed(dir: &Path, name: &OsStr, is_dir: bool, put: impl Fn(&Path) -> io::Res
     }
     Err(ErrorKind::AlreadyExists.into())
 }
+/// Would a Windows drive refuse this name, or keep it otherwise?
+pub fn odd(n: &str) -> bool {
+    n.ends_with(['.', ' ']) || n.contains(|c: char| c < ' ' || matches!(c, '"' | '*' | ':' | '<' | '>' | '?' | '\\' | '|'))
+}
+/// The nearest name that such a drive takes.
+pub fn tame(n: &str) -> String {
+    let mut o = String::new();
+    for c in n.chars() {
+        match c {
+            // ת"ז gets the sign that Hebrew has for this
+            '"' if o.ends_with(|c| matches!(c, 'א'..='ת')) => o.push('\u{5f4}'),
+            '"' => o.push('\u{201d}'),
+            ':' | '|' | '\\' => o.push('-'),
+            '<' => o.push('('),
+            '>' => o.push(')'),
+            '?' => {}
+            c if c < ' ' || c == '*' => o.push('_'),
+            c => o.push(c),
+        }
+    }
+    o.truncate(o.trim_end_matches(['.', ' ']).len());
+    if o.is_empty() { "_".into() } else { o }
+}
+/// The kind of file system that `p` is on, as the system calls it.
+fn drive_kind(p: &Path) -> Option<String> {
+    let (p, all) = (p.canonicalize().ok()?, fs::read("/proc/self/mountinfo").ok()?);
+    all.split(|c| *c == b'\n').filter_map(|l| {
+        let f: Vec<&[u8]> = l.split(|c| *c == b' ').collect();
+        let k = f.iter().position(|x| *x == b"-")?;
+        let at = PathBuf::from(OsString::from_vec(vault::octal(f.get(4)?)));
+        p.starts_with(&at).then(|| (at.components().count(), String::from_utf8_lossy(f.get(k + 1).unwrap_or(&&b""[..])).into_owned()))
+        // of two at one place, the later one covers the other
+    }).max_by_key(|x| x.0).map(|x| x.1)
+}
+/// Does the drive of this folder refuse names that Windows refuses?
+pub fn is_strict(dir: &Path) -> bool {
+    let k = drive_kind(dir).unwrap_or_default();
+    if matches!(k.as_str(), "vfat" | "msdos" | "exfat" | "ntfs" | "ntfs3" | "fuseblk") {
+        return true;
+    }
+    if !k.starts_with("fuse") && !matches!(k.as_str(), "cifs" | "smb3" | "9p") {
+        return false;
+    }
+    // these may be anything: try, with a folder that is gone at once
+    let probe = |tail: &str| {
+        let mut p = temp_name(dir).into_os_string();
+        p.push(tail);
+        let ok = fs::create_dir(&p).is_ok();
+        ok && fs::remove_dir(&p).is_ok()
+    };
+    !probe("\"") && probe("")
+}
 pub fn valid_name(n: &str) -> bool {
     !n.is_empty() && n != "." && n != ".." && n.len() <= 255 && !n.contains(['/', '\0'])
 }
@@ -230,8 +289,9 @@ fn census(p: &Path) -> usize {
 }
 /// Do two files, or two folders with all that is in them, hold the same?
 /// Files are read from the drive itself where the system allows it, not from
-/// what it still remembers of writing them.
-fn alike(a: &Path, b: &Path, job: &Job) -> Res<bool> {
+/// what it still remembers of writing them. `names` are the renames that came
+/// with the copy.
+fn alike(a: &Path, b: &Path, names: &[Step], job: &Job) -> Res<bool> {
     job.check()?;
     let (m, n) = (a.symlink_metadata()?, b.symlink_metadata()?);
     if m.file_type() != n.file_type() {
@@ -243,7 +303,9 @@ fn alike(a: &Path, b: &Path, job: &Job) -> Res<bool> {
     if m.is_dir() {
         for e in fs::read_dir(a)? {
             let e = e?;
-            if !alike(&e.path(), &b.join(e.file_name()), job)? {
+            let p = e.path();
+            let name = names.iter().find_map(|s| match s { Step::Moved { from, to } if *from == p => to.file_name(), _ => None }).map_or(e.file_name(), Into::into);
+            if !alike(&p, &b.join(name), names, job)? {
                 return Ok(false);
             }
         }
@@ -364,7 +426,9 @@ fn copy_attrs(from: &Path, to: &Path) {
         }
     }
 }
-fn copy_inner(from: &Path, to: &Path, job: &Job, sync: bool) -> Res<()> {
+/// What the drive does not take in a name is replaced; `names` gets a step for
+/// each, as if it had been renamed where it came from.
+fn copy_inner(from: &Path, to: &Path, job: &Job, sync: bool, fit: &dyn Fn(&OsStr) -> Option<OsString>, names: &mut Vec<Step>) -> Res<()> {
     job.check()?;
     let m = from.symlink_metadata()?;
     let t = m.file_type();
@@ -375,7 +439,14 @@ fn copy_inner(from: &Path, to: &Path, job: &Job, sync: bool) -> Res<()> {
         fs::DirBuilder::new().mode(0o700).create(to)?;
         for e in fs::read_dir(from)? {
             let e = e?;
-            copy_inner(&e.path(), &to.join(e.file_name()), job, sync)?;
+            let Some(n) = fit(&e.file_name()) else {
+                copy_inner(&e.path(), &to.join(e.file_name()), job, sync, fit, names)?;
+                continue;
+            };
+            // two names can become one
+            let there = (0..).map(|i| if i == 0 { free_name(to, &n, false) } else { free_name(to, OsStr::new(&format!("{i} {}", n.to_string_lossy())), false) }).find(|p| p.file_name().is_some_and(|n| !exists(&from.join(n)))).unwrap();
+            copy_inner(&e.path(), &there, job, sync, fit, names)?;
+            names.push(Step::Moved { from: e.path(), to: from.join(there.file_name().unwrap()) });
         }
         copy_attrs(from, to);
         // a drive without permissions (FAT) says no; the files are what matters
@@ -442,7 +513,7 @@ const SYSTEM: &[&str] = &["/bin", "/boot", "/dev", "/etc", "/lib", "/lib32", "/l
 
 impl Ops {
     pub fn new(home: PathBuf, trash: PathBuf, standard: Vec<PathBuf>) -> Ops {
-        Ops { home, trash, standard, system: SYSTEM, check: true }
+        Ops { home, trash, standard, system: SYSTEM, check: true, strict: Arc::default(), fitted: Arc::default() }
     }
     pub fn user() -> Ops {
         let std = ["desktop", "documents", "downloads", "pictures", "music", "videos"].iter().filter_map(|p| crate::system::special(p)).collect();
@@ -502,6 +573,29 @@ impl Ops {
         self.allow(&dir.join("x"))
     }
     /// The one place that removes for good. Links are removed, not followed.
+    /// The name that something called `n` gets in `dir`, if it must be another.
+    fn fit(&self, dir: &Path, n: &OsStr) -> Option<OsString> {
+        let t = n.to_str().filter(|t| odd(t))?;
+        let mut known = self.strict.lock().unwrap();
+        if known.as_ref().is_none_or(|k| k.0 != dir) {
+            *known = Some((dir.into(), is_strict(dir)));
+        }
+        known.as_ref().unwrap().1.then(|| tame(t).into())
+    }
+    /// The same for a name that is about to be given.
+    fn fitting(&self, dir: &Path, n: &OsStr) -> OsString {
+        let Some(new) = self.fit(dir, n) else { return n.into() };
+        self.tell(n, &new);
+        new
+    }
+    fn tell(&self, was: &OsStr, now: &OsStr) {
+        self.fitted.lock().unwrap().push((was.to_string_lossy().into(), now.to_string_lossy().into()));
+    }
+    /// Where `from` arrives when it is brought into `dir`.
+    pub fn landing(&self, from: &Path, dir: &Path) -> Option<PathBuf> {
+        let n = from.file_name()?;
+        Some(dir.join(self.fit(dir, n).as_deref().unwrap_or(n)))
+    }
     fn wipe(&self, p: &Path) -> Res<()> {
         self.allow(p)?;
         if p.symlink_metadata()?.is_dir() { fs::remove_dir_all(p)? } else { fs::remove_file(p)? }
@@ -510,7 +604,7 @@ impl Ops {
 
     pub fn new_folder(&self, dir: &Path, name: &str) -> Res<Step> {
         self.allow_into(dir)?;
-        Ok(Step::Made { path: placed(dir, OsStr::new(name), true, |p| fs::create_dir(p))? })
+        Ok(Step::Made { path: placed(dir, &self.fitting(dir, OsStr::new(name)), true, |p| fs::create_dir(p))? })
     }
     pub fn new_file(&self, dir: &Path, name: &str, text: &[u8]) -> Res<Step> {
         self.allow_into(dir)?;
@@ -518,7 +612,7 @@ impl Ops {
             let mut f = File::create_new(p)?;
             f.write_all(text).inspect_err(|_| { let _ = fs::remove_file(p); })
         };
-        Ok(Step::Made { path: placed(dir, OsStr::new(name), false, put)? })
+        Ok(Step::Made { path: placed(dir, &self.fitting(dir, OsStr::new(name)), false, put)? })
     }
     /// A fresh file with what the template holds: written now, and writable.
     pub fn from_template(&self, from: &Path, dir: &Path, job: &Job) -> Res<Step> {
@@ -528,13 +622,13 @@ impl Ops {
             return Err(io::Error::from(ErrorKind::InvalidInput).into());
         }
         self.guard(&real, dir)?;
-        let tmp = self.copy_temp(&real, dir, job, false)?;
+        let tmp = self.copy_temp(&real, dir, job, false)?.0;
         let ready = || {
             let f = File::open(&tmp)?;
             f.set_modified(std::time::SystemTime::now())?;
             f.set_permissions(fs::Permissions::from_mode(f.metadata()?.mode() & 0o777 | 0o600))
         };
-        let path = ready().map_err(Fault::from).and_then(|_| Ok(placed(dir, file_name(from)?, false, |p| rename_new(&tmp, p))?)).inspect_err(|_| self.drop_temp(&tmp))?;
+        let path = ready().map_err(Fault::from).and_then(|_| Ok(placed(dir, &self.fitting(dir, file_name(from)?), false, |p| rename_new(&tmp, p))?)).inspect_err(|_| self.drop_temp(&tmp))?;
         Ok(Step::Made { path })
     }
     pub fn rename(&self, p: &Path, name: &str) -> Res<Step> {
@@ -542,7 +636,10 @@ impl Ops {
         if !valid_name(name) {
             return Err(io::Error::from(ErrorKind::InvalidInput).into());
         }
-        let to = p.with_file_name(name);
+        let to = p.with_file_name(self.fitting(p.parent().ok_or(Fault::Protected)?, OsStr::new(name)));
+        if to == p {
+            return Ok(Step::Moved { from: p.into(), to });
+        }
         match rename_new(p, &to) {
             // on drives that ignore case, "a" and "A" are the same file
             Err(e) if e.kind() == ErrorKind::AlreadyExists && p != to && only_case(p, &to) => fs::rename(p, &to)?,
@@ -554,6 +651,10 @@ impl Ops {
     /// passed from file to file: a becomes b while b becomes a.
     pub fn rename_all(&self, v: &[(PathBuf, String)], job: &Job) -> Result<Vec<Step>, (PathBuf, Fault)> {
         use crate::names::{clashes, Clash};
+        let v: Vec<_> = v.iter().map(|(p, n)| (p.clone(), match p.parent() {
+            Some(d) if valid_name(n) => self.fitting(d, OsStr::new(n)).to_string_lossy().into_owned(),
+            _ => n.clone(),
+        })).collect();
         let v: Vec<_> = v.iter().filter(|(p, n)| p.file_name().is_some_and(|f| f.to_string_lossy() != *n)).cloned().collect();
         for ((p, _), c) in v.iter().zip(clashes(&v, |a, b| exists(b) && !only_case(a, b))) {
             match c {
@@ -621,11 +722,19 @@ impl Ops {
         }
         Ok(())
     }
-    /// Copies under a temporary name; leaves nothing behind on failure.
-    fn copy_temp(&self, from: &Path, dir: &Path, job: &Job, sync: bool) -> Res<PathBuf> {
-        let tmp = temp_name(dir);
-        copy_inner(from, &tmp, job, sync).inspect_err(|_| self.drop_temp(&tmp))?;
-        Ok(tmp)
+    /// Copies under a temporary name; leaves nothing behind on failure. Also
+    /// gives the names that had to change inside.
+    fn copy_temp(&self, from: &Path, dir: &Path, job: &Job, sync: bool) -> Res<(PathBuf, Vec<Step>)> {
+        let (tmp, mut names) = (temp_name(dir), vec![]);
+        copy_inner(from, &tmp, job, sync, &|n| self.fit(dir, n), &mut names).inspect_err(|_| self.drop_temp(&tmp))?;
+        Ok((tmp, names))
+    }
+    fn tell_all(&self, names: &[Step]) {
+        for s in names {
+            if let Step::Moved { from, to } = s {
+                self.tell(from.file_name().unwrap(), to.file_name().unwrap());
+            }
+        }
     }
     fn drop_temp(&self, tmp: &Path) {
         if tmp.file_name().is_some_and(|n| n.as_bytes().starts_with(b".klasor-part-")) && exists(tmp) {
@@ -635,35 +744,68 @@ impl Ops {
     pub fn copy(&self, from: &Path, dir: &Path, job: &Job) -> Res<Step> {
         self.guard(from, dir)?;
         let is_dir = from.symlink_metadata()?.is_dir();
-        let tmp = self.copy_temp(from, dir, job, false)?;
-        let path = placed(dir, file_name(from)?, is_dir, |p| rename_new(&tmp, p)).inspect_err(|_| self.drop_temp(&tmp))?;
+        let (tmp, names) = self.copy_temp(from, dir, job, false)?;
+        let path = placed(dir, &self.fitting(dir, file_name(from)?), is_dir, |p| rename_new(&tmp, p)).inspect_err(|_| self.drop_temp(&tmp))?;
+        self.tell_all(&names);
         Ok(Step::Made { path })
     }
-    pub fn move_to(&self, from: &Path, dir: &Path, job: &Job) -> Res<Step> {
+    /// More than one step if names inside had to change: undone last first,
+    /// they get their old names once they are back.
+    pub fn move_to(&self, from: &Path, dir: &Path, job: &Job) -> Res<Vec<Step>> {
         self.move_as(from, dir, file_name(from)?, job)
     }
-    fn move_as(&self, from: &Path, dir: &Path, name: &OsStr, job: &Job) -> Res<Step> {
+    fn move_as(&self, from: &Path, dir: &Path, name: &OsStr, job: &Job) -> Res<Vec<Step>> {
         self.allow(from)?;
         self.guard(from, dir)?;
         let is_dir = from.symlink_metadata()?.is_dir();
+        let name = &*self.fitting(dir, name);
         match placed(dir, name, is_dir, |p| rename_new(from, p)) {
-            Ok(to) => return Ok(Step::Moved { from: from.into(), to }),
+            Ok(to) => return Ok(vec![Step::Moved { from: from.into(), to }]),
             Err(e) if e.raw_os_error() == Some(libc::EXDEV) => {}
             Err(e) => return Err(e.into()),
         }
         // another drive: copy, make sure, then remove the original
-        let tmp = self.copy_temp(from, dir, job, true)?;
-        self.sure(from, &tmp, job).inspect_err(|_| self.drop_temp(&tmp))?;
+        let (tmp, mut names) = self.copy_temp(from, dir, job, true)?;
+        self.sure(from, &tmp, &names, job).inspect_err(|_| self.drop_temp(&tmp))?;
         let to = placed(dir, name, is_dir, |p| rename_new(&tmp, p)).inspect_err(|_| self.drop_temp(&tmp))?;
         // if this fails both exist, which is safe, and the error says so
         self.wipe(from)?;
-        Ok(Step::Moved { from: from.into(), to })
+        self.tell_all(&names);
+        names.push(Step::Moved { from: from.into(), to });
+        Ok(names)
     }
     /// Fails unless the copy is all that the original is.
-    fn sure(&self, from: &Path, copy: &Path, job: &Job) -> Res<()> {
+    fn sure(&self, from: &Path, copy: &Path, names: &[Step], job: &Job) -> Res<()> {
         let never = AtomicBool::new(false);
-        let same = weigh(from, &never) == weigh(copy, &never) && census(from) == census(copy) && (!self.check || alike(from, copy, job)?);
+        let same = weigh(from, &never) == weigh(copy, &never) && census(from) == census(copy) && (!self.check || alike(from, copy, names, job)?);
         if same { Ok(()) } else { Err(io::Error::other("the copy is not the same as the original, which stays where it is").into()) }
+    }
+    /// Puts away a folder whose files were all brought elsewhere. It goes to
+    /// the trash, so that undoing has where to put them back; `left` are files
+    /// that may go with it, as they are there already. A folder with anything
+    /// else in it stays.
+    pub fn put_away(&self, p: &Path, left: &std::collections::HashSet<PathBuf>, steps: &mut Vec<Step>) -> Res<()> {
+        let (mut todo, mut any) = (vec![p.to_path_buf()], false);
+        while let Some(d) = todo.pop() {
+            for e in fs::read_dir(&d)? {
+                let e = e?;
+                if e.file_type()?.is_dir() {
+                    todo.push(e.path());
+                } else if left.contains(&e.path()) {
+                    any = true;
+                } else {
+                    return Ok(());
+                }
+            }
+        }
+        match self.trash(p) {
+            Ok(s) => steps.push(s),
+            // a server without a trash: only folders with nothing in them go
+            Err(Fault::NoTrash) if !any => self.wipe(p)?,
+            Err(Fault::NoTrash) => {}
+            Err(e) => return Err(e),
+        }
+        Ok(())
     }
     /// Can what lies in this folder go to a trash?
     pub fn has_trash(&self, dir: &Path) -> bool {
@@ -675,7 +817,7 @@ impl Ops {
     /// part of it fails.
     pub fn replace(&self, from: &Path, dir: &Path, copy: bool, for_good: bool, steps: &mut Vec<Step>, job: &Job) -> Res<()> {
         self.guard(from, dir)?;
-        let name = file_name(from)?;
+        let name = &*self.fitting(dir, file_name(from)?);
         let t = dir.join(name);
         self.allow(&t)?;
         if !copy {
@@ -719,14 +861,16 @@ impl Ops {
                 r => return r.map(|to| steps.push(Step::Moved { from: from.into(), to })),
             }
         }
-        let new = self.copy_temp(from, dir, job, true)?;
-        let ready = || if copy { Ok(()) } else { self.sure(from, &new, job) };
+        let (new, names) = self.copy_temp(from, dir, job, true)?;
+        let ready = || if copy { Ok(()) } else { self.sure(from, &new, &names, job) };
         let to = ready().and_then(|_| swap(&new, steps)).inspect_err(|_| self.drop_temp(&new))?;
+        self.tell_all(&names);
         if copy {
             steps.push(Step::Made { path: to });
         } else {
             // if this fails both exist, which is safe, and the error says so
             self.wipe(from)?;
+            steps.extend(names);
             steps.push(Step::Moved { from: from.into(), to });
         }
         Ok(())
@@ -750,6 +894,7 @@ impl Ops {
         if !valid_name(name) {
             return Err(io::Error::from(ErrorKind::InvalidInput).into());
         }
+        let name = &*self.fitting(dir, OsStr::new(name)).to_string_lossy().into_owned();
         let tmp = temp_name(dir);
         let made = || -> Res<PathBuf> {
             let f = fs::OpenOptions::new().write(true).read(true).create_new(true).open(&tmp)?;
@@ -858,7 +1003,7 @@ impl Ops {
             }
             let name = file.file_name().map(|n| pack::stem(&n.to_string_lossy()).to_string()).unwrap_or_default();
             open_up(&tmp);
-            Ok((vec![Step::Made { path: placed(dir, OsStr::new(&name), true, |p| rename_new(&tmp, p))? }], bad))
+            Ok((vec![Step::Made { path: placed(dir, &self.fitting(dir, OsStr::new(&name)), true, |p| rename_new(&tmp, p))? }], bad))
         };
         made().inspect_err(|_| self.drop_temp(&tmp))
     }
@@ -867,13 +1012,27 @@ impl Ops {
         // links come last, so that nothing is ever written through one
         let (mut links, mut same, mut dirs) = (vec![], vec![], vec![]);
         let mut since = 0u64;
+        let told = std::cell::RefCell::new(std::collections::HashSet::new());
+        let fit = |p: &Path| -> PathBuf {
+            let mut at = to.to_path_buf();
+            for n in p.iter() {
+                let new = self.fit(to, n);
+                if let Some(new) = &new {
+                    if told.borrow_mut().insert(at.join(new)) {
+                        self.tell(n, new);
+                    }
+                }
+                at.push(new.as_deref().unwrap_or(n));
+            }
+            at
+        };
         // what was picked loses the folders it lay in
         let place = |p: &Path| {
             if only.is_empty() {
-                return Some(to.join(p));
+                return Some(fit(p));
             }
             let o = only.iter().find(|o| p.starts_with(o))?;
-            Some(to.join(p.strip_prefix(o.parent()?).ok()?))
+            Some(fit(p.strip_prefix(o.parent()?).ok()?))
         };
         let bad = pack::walk(file, true, pw, job, &mut |i, r| {
             let Some(at) = place(&i.path) else { return Ok(true) };
@@ -1061,7 +1220,8 @@ impl Ops {
         let dir = to.parent().ok_or(Fault::Protected)?;
         self.allow_into(dir)?;
         fs::create_dir_all(dir)?;
-        let s = self.move_as(file, dir, file_name(&to)?, job)?;
+        // from the trash it was in, on whichever drive, its place is the last step
+        let s = self.move_as(file, dir, file_name(&to)?, job)?.pop().ok_or(Fault::NoTrash)?;
         if let Some(i) = info {
             let _ = fs::remove_file(i);
         }
@@ -1143,25 +1303,26 @@ impl Ops {
     pub fn undo(&self, steps: &[Step], job: &Job) -> (Vec<Step>, Vec<(PathBuf, Fault)>) {
         let (mut done, mut bad) = (vec![], vec![]);
         for s in steps.iter().rev() {
+            let one = |s: Step| vec![s];
             let (at, r) = match s {
                 Step::Moved { from, to } => (to, self.back(to, from, job)),
                 // possibly changed since it was made, so it is not destroyed
-                Step::Made { path } => (path, self.trash(path)),
-                Step::Mode { path, was, now } => (path, self.set_mode(path, *now, *was).map(|_| Step::Mode { path: path.clone(), was: *now, now: *was })),
-                Step::Tags { path, was, .. } => (path, self.tag(path, was).map(|s| s.unwrap_or_else(|| Step::Tags { path: path.clone(), was: was.clone(), now: was.clone() }))),
+                Step::Made { path } => (path, self.trash(path).map(one)),
+                Step::Mode { path, was, now } => (path, self.set_mode(path, *now, *was).map(|_| one(Step::Mode { path: path.clone(), was: *now, now: *was }))),
+                Step::Tags { path, was, .. } => (path, self.tag(path, was).map(|s| s.unwrap_or_else(|| Step::Tags { path: path.clone(), was: was.clone(), now: was.clone() })).map(one)),
                 Step::Trashed { from, file } => (from, self.restore(file, job).inspect(|s| crate::tags::follow(std::slice::from_ref(s))).map(|s| match s {
-                    Step::Moved { to, .. } => Step::Made { path: to },
-                    s => s,
+                    Step::Moved { to, .. } => one(Step::Made { path: to }),
+                    s => one(s),
                 })),
             };
             match r {
-                Ok(s) => done.push(s),
+                Ok(s) => done.extend(s),
                 Err(e) => bad.push((at.clone(), e)),
             }
         }
         (done, bad)
     }
-    fn back(&self, now: &Path, was: &Path, job: &Job) -> Res<Step> {
+    fn back(&self, now: &Path, was: &Path, job: &Job) -> Res<Vec<Step>> {
         let dir = was.parent().ok_or(Fault::Protected)?;
         self.allow_into(dir)?;
         fs::create_dir_all(dir)?;
@@ -1416,7 +1577,7 @@ mod tests {
         let src = sample(&t);
         let before = all(&t.p("src"));
         t.put("dst/תיקייה/x", "mine");
-        let m = t.o.move_to(&src, &t.p("dst"), &go()).unwrap();
+        let m = t.o.move_to(&src, &t.p("dst"), &go()).unwrap().remove(0);
         assert!(!exists(&src));
         assert_eq!(name(&m), "תיקייה (2)");
         let (redo, bad) = t.o.undo(&[m], &go());
@@ -1485,13 +1646,13 @@ mod tests {
         let a = sample(&t);
         let s = t.o.copy(&a, &t.dir("to"), &go()).unwrap();
         let b = at(&s).to_path_buf();
-        assert!(alike(&a, &b, &go()).unwrap());
+        assert!(alike(&a, &b, &[], &go()).unwrap());
         let then = std::time::SystemTime::now();
         assert!(!touched(&b, then));
         std::thread::sleep(std::time::Duration::from_millis(30));
         // the same length, so sizes alone would not tell
         fs::write(b.join("פרק 1.docx"), "ONE").unwrap();
-        assert!(!alike(&a, &b, &go()).unwrap());
+        assert!(!alike(&a, &b, &[], &go()).unwrap());
         assert!(touched(&b, then));
     }
     #[test]
@@ -1501,6 +1662,79 @@ mod tests {
         assert_eq!(t.o.risk(s), Risk::Never);
         assert_eq!(t.o.risk(&s.join("a")), Risk::Normal);
         assert!(!t.o.has_trash(s));
+    }
+    #[test]
+    fn names_that_windows_takes() {
+        for (a, b) in [("ת\"ז.pdf", "ת״ז.pdf"), ("5\" disk", "5” disk"), ("10:30?.txt", "10-30.txt"), ("<a>|b\\c*", "(a)-b-c_"), ("סוף. ", "סוף"), ("???", "_"), ("a\nb", "a_b")] {
+            assert!(odd(a) && !odd(b));
+            assert_eq!(tame(a), b);
+        }
+        assert!(!odd("רגיל (2) – ל'.txt"));
+    }
+    /// A folder that acts like a Windows drive for names, and is one drive
+    /// away if there is another.
+    #[test]
+    fn a_strict_drive() {
+        let far = tempfile::tempdir_in("/dev/shm").unwrap_or_else(|_| tempfile::tempdir().unwrap());
+        let mut t = T::new();
+        t.o.system = &[];
+        let far = far.path().canonicalize().unwrap();
+        *t.o.strict.lock().unwrap() = Some((far.clone(), true));
+        t.put("src/ת\"ז.pdf", "1");
+        t.put("src/ת״ז.pdf", "2");
+        t.put("src/in: a/b?.txt", "3");
+        let src = t.p("src");
+        let before = all(&src);
+        // a copy
+        let s = t.o.copy(&src, &far, &go()).unwrap();
+        let got = all(at(&s));
+        assert!(got.keys().all(|p| !odd(&p.to_string_lossy())), "{got:?}");
+        assert_eq!((got.len(), before.len()), (before.len(), all(&src).len()));
+        let (a, b) = (at(&s).join("ת״ז.pdf"), at(&s).join("in- a/b.txt"));
+        assert_eq!((fs::read_to_string(a).unwrap(), fs::read_to_string(b).unwrap()), ("2".into(), "3".into()));
+        assert_eq!(t.o.fitted.lock().unwrap().len(), 3);
+        // a move: undone, every name is as it was, and redone too
+        let s = t.o.move_to(&src, &far, &go()).unwrap();
+        assert!(!exists(&src));
+        let moved = |s: &[Step]| s.iter().any(|s| matches!(s, Step::Moved { to, .. } if to.starts_with(&far)));
+        assert!(moved(&s));
+        if device(&far) != device(&t.w()) {
+            assert_eq!(s.len(), 4);
+        }
+        let (redo, bad) = t.o.undo(&s, &go());
+        assert!(bad.is_empty(), "{bad:?}");
+        assert_eq!(before, all(&src));
+        let (s, bad) = t.o.undo(&redo, &go());
+        assert!(bad.is_empty() && !exists(&src) && moved(&s), "{bad:?}");
+        assert!(t.o.undo(&s, &go()).1.is_empty());
+        assert_eq!(before, all(&src));
+        // replacing finds the one with the other name
+        *t.o.strict.lock().unwrap() = Some((far.clone(), true));
+        let one = t.put("ד\"ש", "new");
+        fs::write(far.join("ד״ש"), "old").unwrap();
+        assert_eq!(t.o.landing(&one, &far), Some(far.join("ד״ש")));
+        t.o.replace(&one, &far, true, true, &mut vec![], &go()).unwrap();
+        assert_eq!(fs::read_to_string(far.join("ד״ש")).unwrap(), "new");
+        // here, any name is fine
+        assert!(!is_strict(&t.w()));
+        assert_eq!(name(&t.o.copy(&one, &t.dir("x"), &go()).unwrap()), "ד\"ש");
+    }
+    #[test]
+    fn putting_away_what_was_merged() {
+        let t = T::new();
+        let same = t.put("from/x/same", "1");
+        fs::create_dir_all(t.p("from/x/empty/deep")).unwrap();
+        let (p, mut s) = (t.p("from/x"), vec![]);
+        // a file that nobody spoke of stays, with its folder
+        let other = t.put("from/x/other", "2");
+        let left = std::collections::HashSet::from([same.clone()]);
+        t.o.put_away(&p, &left, &mut s).unwrap();
+        assert!(s.is_empty() && exists(&other));
+        fs::remove_file(other).unwrap();
+        t.o.put_away(&p, &left, &mut s).unwrap();
+        assert!(s.len() == 1 && !exists(&p));
+        assert!(t.o.undo(&s, &go()).1.is_empty());
+        assert!(exists(&same) && exists(&t.p("from/x/empty/deep")));
     }
     #[test]
     fn move_between_drives() {
@@ -1515,7 +1749,7 @@ mod tests {
         t.o.system = &[];
         let src = sample(&t);
         let before = all(&src);
-        let m = t.o.move_to(&src, far.path(), &go()).unwrap();
+        let m = t.o.move_to(&src, far.path(), &go()).unwrap().remove(0);
         assert!(!exists(&src));
         assert_eq!(before, all(at(&m)));
         assert!(t.o.undo(&[m], &go()).1.is_empty());

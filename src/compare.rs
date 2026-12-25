@@ -360,7 +360,7 @@ impl Compare {
         let Some(r) = self.found.borrow().rows.get(i).cloned() else { return };
         let mut v = vec![];
         for (k, _) in [r.left, r.right].iter().enumerate().filter(|x| x.1.is_some()) {
-            let (s, p) = (self.clone(), self.dirs[k].join(&r.rel));
+            let (s, p) = (self.clone(), self.dirs[k].join(r.at(k)));
             v.push(item("l/folder-search", trn("cmp_show", format::isolate(&self.names[k])), "", move || {
                 s.w.show_files(vec![p.clone()]);
                 s.w.window.present();
@@ -444,8 +444,8 @@ impl Compare {
     }
     fn copy(&self, to: usize) {
         let v = self.chosen(to).into_iter().map(|r| {
-            let into = self.dirs[to].join(&r.rel).parent().map(|p| p.to_path_buf()).unwrap_or_default();
-            work::Bring { from: self.dirs[1 - to].join(&r.rel), into, replace: r.left.is_some() && r.right.is_some() }
+            let into = self.dirs[to].join(r.at(to)).parent().map(|p| p.to_path_buf()).unwrap_or_default();
+            work::Bring { from: self.dirs[1 - to].join(r.at(1 - to)), into, replace: r.left.is_some() && r.right.is_some() }
         }).collect();
         work::bring(&self.w, &self.jobs, v, &self.names[to]);
     }

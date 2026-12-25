@@ -9,14 +9,14 @@ use crate::system;
 use crate::ui::*;
 use crate::window::Win;
 use gtk::prelude::*;
-use crate::{pack, pick, tags, vault};
+use crate::{diff, pack, pick, tags, vault};
 use gtk::{gdk, glib};
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 const MIME: &str = "x-special/gnome-copied-files";
 type Bad = Vec<(PathBuf, Fault)>;
@@ -24,6 +24,8 @@ type Bad = Vec<(PathBuf, Fault)>;
 pub struct Report {
     pub steps: Vec<Step>,
     pub bad: Bad,
+    /// Names that the drive did not take as they were: before, and now.
+    pub fitted: Vec<(String, String)>,
 }
 /// What was done, and when it was finished.
 type Past = (Vec<Step>, std::time::SystemTime);
@@ -124,6 +126,16 @@ fn complain_as(w: &Rc<Win>, title: &str, bad: &Bad) {
     d.window.present();
 }
 
+/// Adds to what was just said that names had to change.
+fn tell_fitted(w: &Rc<Win>, v: &[(String, String)]) {
+    let Some((was, now)) = v.first() else { return };
+    let t = match v.len() {
+        1 => tr("fitted1").replace("{a}", &format::isolate(was)).replace("{b}", &format::isolate(now)),
+        n => trn("fitted", n).replace("{b}", &format::isolate(now)),
+    };
+    w.toast_more(&t);
+}
+
 /// Runs `f` on a thread of its own, with a progress line that can stop it.
 /// `total` counts the bytes to expect, or gives 0 when that is unknown.
 pub fn run(
@@ -156,7 +168,8 @@ fn run_at(
         let bytes = |n| {
             d.fetch_add(n, Ordering::Relaxed);
         };
-        let r = f(&ops, &Job { stop: &s, bytes: &bytes }, a.load(Ordering::Relaxed));
+        let mut r = f(&ops, &Job { stop: &s, bytes: &bytes }, a.load(Ordering::Relaxed));
+        r.fitted = std::mem::take(&mut *ops.fitted.lock().unwrap());
         tags::follow(&r.steps);
         tags::save();
         let _ = tx.send_blocking(r);
@@ -202,10 +215,12 @@ fn run_at(
         jobs.set_visible(jobs.first_child().is_some());
         BUSY.with_borrow_mut(|b| b.retain(|x| !Arc::ptr_eq(x, &stop)));
         // a closed channel means the thread broke; the folders still show the truth
-        let r = r.unwrap_or_else(|_| Report { steps: vec![], bad: vec![(PathBuf::from("/"), Fault::Io(std::io::Error::other("internal error")))] });
+        let mut r = r.unwrap_or_else(|_| Report { bad: vec![(PathBuf::from("/"), Fault::Io(std::io::Error::other("internal error")))], ..Report::default() });
         let any = !r.steps.is_empty() && config::get(|c| !c.vaults.is_empty());
         vault::follow(&r.steps);
+        let fitted = std::mem::take(&mut r.fitted);
         then(&w, r);
+        tell_fitted(&w, &fitted);
         if any {
             // one may have gone, or come back
             crate::sidebar::fill(&w);
@@ -657,7 +672,9 @@ pub fn transfer(w: &Rc<Win>, src: Vec<PathBuf>, dir: PathBuf, copy: bool) {
         return;
     }
     let go = move |w: &Rc<Win>, src: Vec<PathBuf>| {
-        let clash: Vec<_> = src.iter().filter(|p| p.parent() != Some(&dir) && p.file_name().is_some_and(|n| ops::exists(&dir.join(n)))).cloned().collect();
+        let o = Ops::user();
+        let there = |p: &PathBuf| o.landing(p, &dir).filter(|t| ops::exists(t));
+        let clash: Vec<_> = src.iter().filter(|p| p.parent() != Some(&dir) && there(p).is_some()).cloned().collect();
         if clash.is_empty() {
             return transfer_now(w, src, dir.clone(), copy, false);
         }
@@ -665,6 +682,13 @@ pub fn transfer(w: &Rc<Win>, src: Vec<PathBuf>, dir: PathBuf, copy: bool) {
         let d = Dialog::ask(&w.window, &head, tr(if Ops::user().has_trash(&dir) { "clash_note" } else { "clash_note_hard" }));
         let (a, s, t) = (w.clone(), src.clone(), dir.clone());
         d.go(tr("keep_both"), move || transfer_now(&a, s.clone(), t.clone(), copy, false));
+        if clash.iter().any(|p| there(p).is_some_and(|t| crate::diff::mergeable(p, &t))) {
+            let l = css(wrap_label(tr("merge_note")), "dim");
+            l.set_width_chars(36);
+            d.body.append(&l);
+            let (a, s, t) = (w.clone(), src.clone(), dir.clone());
+            d.button(tr("merge"), "", move || merge(&a, s.clone(), t.clone(), copy));
+        }
         let (a, s, t) = (w.clone(), src.clone(), dir.clone());
         d.button(tr("replace"), "", move || transfer_now(&a, s.clone(), t.clone(), copy, true));
         let (a, t) = (w.clone(), dir.clone());
@@ -682,6 +706,97 @@ pub fn transfer(w: &Rc<Win>, src: Vec<PathBuf>, dir: PathBuf, copy: bool) {
         let s2 = src.clone();
         careful(w, &src, move |w| go(w, s2.clone()))
     }
+}
+/// Puts folders into those of the same name, once it is known what is there.
+fn merge(w: &Rc<Win>, src: Vec<PathBuf>, dir: PathBuf, copy: bool) {
+    let plan: Arc<Mutex<diff::Merge>> = Arc::default();
+    let (p2, s2, d2) = (plan.clone(), src.clone(), dir.clone());
+    run(w, tr("merge_look").into(), |_| 0, move |o, j, _| {
+        let mut m = diff::merge(&s2, &d2, |p, d| o.landing(p, d), j.stop);
+        let mut r = Report { bad: m.bad.drain(..).map(|(p, e)| (p, e.into())).collect(), ..Report::default() };
+        if j.stop.load(Ordering::Relaxed) {
+            r.bad.push((d2, Fault::Stopped));
+        }
+        *p2.lock().unwrap() = m;
+        r
+    }, move |w, r| {
+        // half a look is no ground to act on
+        if !r.bad.is_empty() {
+            return complain(w, &r.bad);
+        }
+        let m = Rc::new(std::mem::take(&mut *plan.lock().unwrap()));
+        if m.clash.is_empty() {
+            return merge_go(w, &src, &dir, copy, &m, None, false);
+        }
+        let from: Vec<PathBuf> = m.clash.iter().map(|x| x.0.clone()).collect();
+        let head = if from.len() == 1 { trn("merge1", say(&from)) } else { trn("merges", from.len()) };
+        let o = Ops::user();
+        let mut dirs: Vec<PathBuf> = m.clash.iter().map(|x| x.1.clone()).collect();
+        dirs.dedup();
+        let d = Dialog::ask(&w.window, &head, tr(if dirs.iter().all(|d| o.has_trash(d)) { "clash_note" } else { "clash_note_hard" }));
+        if from.len() > 1 {
+            let mut l: Vec<String> = from.iter().take(6).map(|p| format::isolate(&short(p))).collect();
+            if from.len() > 6 {
+                l.push(format!("… +{}", from.len() - 6));
+            }
+            d.body.append(&css(wrap_label(&l.join("\n")), "dim"));
+        }
+        let act = |replace: Option<bool>| {
+            let (w, src, dir, m, dirs) = (w.clone(), src.clone(), dir.clone(), m.clone(), dirs.clone());
+            move || {
+                let (src, dir, m) = (src.clone(), dir.clone(), m.clone());
+                let go = move |w: &Rc<Win>, hard| merge_go(w, &src, &dir, copy, &m, replace, hard);
+                if replace == Some(true) { old_goes(&w, &dirs, go) } else { go(&w, false) }
+            }
+        };
+        d.go(tr("keep_both"), act(Some(false)));
+        d.button(tr("replace"), "", act(Some(true)));
+        d.button(tr("skip"), "", act(None));
+        d.window.present();
+    });
+}
+/// `replace` is for files that differ: the new one instead of the old, both,
+/// or, with none, only the old.
+fn merge_go(w: &Rc<Win>, src: &[PathBuf], dir: &Path, copy: bool, m: &diff::Merge, replace: Option<bool>, for_good: bool) {
+    let mut all: Vec<(PathBuf, PathBuf, bool)> = m.new.iter().map(|(p, d)| (p.clone(), d.clone(), false)).collect();
+    if let Some(r) = replace {
+        all.extend(m.clash.iter().map(|(p, d)| (p.clone(), d.clone(), r)));
+    }
+    let same: HashSet<PathBuf> = m.same.iter().cloned().collect();
+    if all.is_empty() && (copy || same.is_empty()) {
+        return w.toast(tr("merge_none"));
+    }
+    let title = trn(if copy { "work_copy" } else { "work_move" }, say(src));
+    let times = if !copy && config::get(|c| c.check_moves) { 2 } else { 1 };
+    let (a2, src, dir, to) = (all.clone(), src.to_vec(), dir.to_path_buf(), dir.to_path_buf());
+    let names = src.iter().filter_map(|p| Ops::user().landing(p, &to)).collect::<Vec<_>>();
+    run(w, title, move |stop| {
+        a2.iter().filter(|x| copy || !ops::same_drive(&x.0, &x.1)).map(|x| ops::weigh(&x.0, stop)).sum::<u64>() * times
+    }, move |o, j, total| {
+        let mut r = Report::default();
+        if total > 0 && ops::free_space(&dir).is_some_and(|f| f < total / times) {
+            r.bad.push((dir, Fault::NoSpace));
+            return r;
+        }
+        bring_in(o, all.into_iter().map(|(from, into, replace)| Bring { from, into, replace }).collect(), copy, for_good, j, &mut r);
+        if !copy && r.bad.is_empty() {
+            for p in src.iter().filter(|p| ops::exists(p)) {
+                let left = p.symlink_metadata().is_ok_and(|m| !m.is_dir());
+                let x = if !left { o.put_away(p, &same, &mut r.steps) } else if same.contains(p) && o.has_trash(p.parent().unwrap_or(p)) { o.trash(p).map(|s| r.steps.push(s)) } else { Ok(()) };
+                if let Err(e) = x {
+                    r.bad.push((p.clone(), e));
+                }
+            }
+        }
+        r
+    }, move |w, r| {
+        if !r.steps.is_empty() {
+            w.toast_undo(&trn(if copy { "done_copy" } else { "done_move" }, format::isolate(&system::title(&to))));
+            w.select_in(&to, names);
+        }
+        remember(r.steps);
+        complain(w, &r.bad);
+    });
 }
 /// One thing to bring into a folder, and whether what has its name there goes
 /// to the trash for it.
@@ -710,10 +825,10 @@ fn bring_in(o: &Ops, v: Vec<Bring>, copy: bool, for_good: bool, j: &Job, r: &mut
             r.bad.push((x, Fault::Stopped));
             break;
         }
-        let res = if replace && x.file_name().is_some_and(|n| ops::exists(&dir.join(n))) {
+        let res = if replace && o.landing(&x, &dir).is_some_and(|p| ops::exists(&p)) {
             o.replace(&x, &dir, copy, for_good && !o.has_trash(&dir), &mut r.steps, j)
         } else {
-            if copy { o.copy(&x, &dir, j) } else { o.move_to(&x, &dir, j) }.map(|s| r.steps.push(s))
+            if copy { o.copy(&x, &dir, j).map(|s| vec![s]) } else { o.move_to(&x, &dir, j) }.map(|s| r.steps.extend(s))
         };
         if let Err(e) = res {
             let stopped = matches!(e, Fault::Stopped);
@@ -779,7 +894,7 @@ fn transfer_go(w: &Rc<Win>, src: Vec<PathBuf>, dir: PathBuf, copy: bool, replace
         bring_in(o, all, copy, for_good, j, &mut r);
         r
     }, move |w, r| {
-        let new: Vec<PathBuf> = r.steps.iter().filter_map(|s| match s { Step::Made { path } => Some(path), Step::Moved { to, .. } => Some(to), _ => None }).cloned().collect();
+        let new: Vec<PathBuf> = r.steps.iter().filter_map(|s| match s { Step::Made { path } => Some(path), Step::Moved { to, .. } => Some(to), _ => None }).filter(|p| p.parent() == Some(&to)).cloned().collect();
         if !new.is_empty() {
             w.toast_undo(&trn(if copy { "done_copy" } else { "done_move" }, format::isolate(&system::title(&to))));
             w.select_in(&to, new);
@@ -854,8 +969,8 @@ fn from_template(w: &Rc<Win>, p: PathBuf) {
     let (dir, p2) = (w.dir(), p.clone());
     let to = dir.clone();
     run(w, trn("work_copy", say(&[p.clone()])), move |stop| ops::weigh(&p2, stop), move |o, j, _| match o.from_template(&p, &to, j) {
-        Ok(s) => Report { steps: vec![s], bad: vec![] },
-        Err(e) => Report { steps: vec![], bad: vec![(p, e)] },
+        Ok(s) => Report { steps: vec![s], ..Report::default() },
+        Err(e) => Report { bad: vec![(p, e)], ..Report::default() },
     }, move |w, r| {
         complain(w, &r.bad);
         match r.steps.into_iter().next() {
@@ -876,7 +991,8 @@ pub fn rename(w: &Rc<Win>, p: PathBuf, name: String) {
         return;
     }
     let p2 = p.clone();
-    careful(w, &[p], move |w| match Ops::user().rename(&p2, &name) {
+    let o = Ops::user();
+    careful(w, &[p], move |w| match o.rename(&p2, &name) {
         Ok(s) => {
             let Step::Moved { to, .. } = &s else { return };
             let to = to.clone();
@@ -893,6 +1009,7 @@ pub fn rename(w: &Rc<Win>, p: PathBuf, name: String) {
                 w.toast_undo(tr("done_rename"));
             }
             w.follow(&p2, &to);
+            tell_fitted(w, &std::mem::take(&mut *o.fitted.lock().unwrap()));
             w.select_in(to.parent().unwrap(), vec![to.clone()]);
             w.files_changed();
         }
@@ -909,8 +1026,8 @@ pub fn rename_all(w: &Rc<Win>, v: Vec<(PathBuf, String)>) {
     careful(w, &p, move |w| {
         let v = v.clone();
         run(w, tr("work_other").into(), |_| 0, move |o, j, _| match o.rename_all(&v, j) {
-            Ok(steps) => Report { steps, bad: vec![] },
-            Err(e) => Report { steps: vec![], bad: vec![e] },
+            Ok(steps) => Report { steps, ..Report::default() },
+            Err(e) => Report { bad: vec![e], ..Report::default() },
         }, |w, r| {
             if !r.bad.is_empty() {
                 return complain(w, &r.bad);
@@ -950,7 +1067,7 @@ pub fn set_modes(w: &Rc<Win>, p: PathBuf, g: ops::Grant, deep: bool, then: impl 
         run(w, tr("work_other").into(), |_| 0, move |o, j, _| {
             let mut steps = vec![];
             let bad = o.grant(&p, &g, deep, j, &mut steps);
-            Report { steps, bad }
+            Report { steps, bad, ..Report::default() }
         }, move |w, r| {
             let fine = r.bad.is_empty();
             if fine { w.toast_undo(tr("pm_done")) } else { complain(w, &r.bad) }
@@ -1043,7 +1160,7 @@ fn back_now(w: &Rc<Win>, s: Vec<Step>, redo: bool) {
     let dir = w.dir();
     run(w, tr("work_other").into(), |_| 0, move |o, j, _| {
         let (steps, bad) = o.undo(&s, j);
-        Report { steps, bad }
+        Report { steps, bad, ..Report::default() }
     }, move |w, r| {
         let here: Vec<_> = r.steps.iter().filter_map(|s| match s { Step::Made { path } => Some(path), Step::Moved { to, .. } => Some(to), _ => None }).filter(|p| p.parent() == Some(&dir)).cloned().collect();
         if !here.is_empty() {
@@ -1100,8 +1217,67 @@ pub fn drop_cut(w: &Rc<Win>) {
     }
 }
 pub fn can_paste(d: &gdk::Display) -> bool {
+    has_files(d) || has_picture(d)
+}
+fn has_files(d: &gdk::Display) -> bool {
     let f = d.clipboard().formats();
     f.contain_mime_type(MIME) || f.contain_mime_type("text/uri-list") || f.contains_type(gdk::FileList::static_type())
+}
+/// Is there a picture, and nothing that pasting would rather mean?
+fn has_picture(d: &gdk::Display) -> bool {
+    let f = d.clipboard().formats();
+    PICTURES.iter().any(|p| f.contain_mime_type(p.0)) || f.contains_type(gdk::Texture::static_type())
+}
+/// What pasting would do now, for the menu.
+pub fn paste_name(d: &gdk::Display) -> &'static str {
+    tr(if !has_files(d) && has_picture(d) { "paste_pic" } else { "paste" })
+}
+/// Kept as they come, the best first.
+const PICTURES: &[(&str, &str)] = &[("image/png", "png"), ("image/jpeg", "jpg"), ("image/webp", "webp"), ("image/gif", "gif")];
+/// Makes a file of the picture on the clipboard, and asks for its name.
+fn paste_picture(w: &Rc<Win>, dir: PathBuf) {
+    let (w, c) = (w.clone(), WidgetExt::display(&w.window).clipboard());
+    glib::spawn_future_local(async move {
+        let mut got = None;
+        if let Some((mime, ext)) = PICTURES.iter().find(|p| c.formats().contain_mime_type(p.0)) {
+            got = read(&c, mime, 512 << 20).await.filter(|b| !b.is_empty()).map(|b| (b, *ext));
+        }
+        if got.is_none() {
+            if let Ok(Some(t)) = c.read_texture_future().await {
+                got = crate::pool::run(move || t.save_to_png_bytes().to_vec()).await.map(|b| (b, "png"));
+            }
+        }
+        let Some((b, ext)) = got else { return w.toast(tr("pic_none")) };
+        let when = glib::DateTime::now_local().and_then(|d| d.format("%Y-%m-%d %H.%M")).map(|s| s.to_string()).unwrap_or_default();
+        let name = format!("{} {when}.{ext}", tr("pic_name"));
+        let d = dir.clone();
+        run(&w, trn("work_copy", format::isolate(&name)), |_| 0, move |o, _, _| match o.new_file(&d, &name, &b) {
+            Ok(s) => Report { steps: vec![s], ..Report::default() },
+            Err(e) => Report { bad: vec![(d.join(name), e)], ..Report::default() },
+        }, move |w, r| {
+            match r.steps.into_iter().next() {
+                // whoever has moved on meanwhile is not called back
+                Some(s) if w.dir() == dir => made(w, s),
+                s => remember(s.into_iter().collect()),
+            }
+            complain(w, &r.bad);
+        });
+    });
+}
+/// All that the clipboard has of one kind; none if that is over `most`.
+async fn read(c: &gdk::Clipboard, mime: &str, most: usize) -> Option<Vec<u8>> {
+    let (s, _) = c.read_future(&[mime], glib::Priority::DEFAULT).await.ok()?;
+    let mut all = vec![];
+    loop {
+        let b = s.read_bytes_future(1 << 16, glib::Priority::DEFAULT).await.ok()?;
+        if b.is_empty() {
+            return Some(all);
+        }
+        all.extend_from_slice(&b);
+        if all.len() > most {
+            return None;
+        }
+    }
 }
 /// Another program took over the clipboard.
 pub fn clipboard_changed(w: &Rc<Win>, c: &gdk::Clipboard) {
@@ -1119,19 +1295,13 @@ pub fn paste(w: &Rc<Win>) {
     if sealed(&w, &[dir.join("x")]) {
         return;
     }
+    if !has_files(&WidgetExt::display(&w.window)) {
+        return paste_picture(&w, dir);
+    }
     glib::spawn_future_local(async move {
         let mut got: Option<(bool, Vec<PathBuf>)> = None;
         if c.formats().contain_mime_type(MIME) {
-            if let Ok((s, _)) = c.read_future(&[MIME], glib::Priority::DEFAULT).await {
-                let mut all = vec![];
-                while let Ok(b) = s.read_bytes_future(1 << 16, glib::Priority::DEFAULT).await {
-                    if b.is_empty() || all.len() > 32 << 20 {
-                        break;
-                    }
-                    all.extend_from_slice(&b);
-                }
-                got = parse(&String::from_utf8_lossy(&all));
-            }
+            got = read(&c, MIME, 32 << 20).await.and_then(|b| parse(&String::from_utf8_lossy(&b)));
         }
         if got.is_none() {
             if let Ok(v) = c.read_value_future(gdk::FileList::static_type(), glib::Priority::DEFAULT).await {

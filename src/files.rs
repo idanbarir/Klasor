@@ -35,6 +35,8 @@ pub struct Entry {
     pub found_in: Option<String>,
     /// The words in it that were looked for.
     pub hit: Option<Arc<crate::find::Hit>>,
+    /// Only nearly what was looked for.
+    pub near: bool,
     pub key: glib::FilenameCollationKey,
     /// Its tags, as they are written on it.
     pub tags: Vec<String>,
@@ -43,7 +45,7 @@ pub struct Entry {
 }
 impl Entry {
     pub fn same(&self, o: &Entry) -> bool {
-        self.path == o.path && self.size == o.size && self.mtime == o.mtime && self.used == o.used && self.more == o.more && self.is_dir == o.is_dir && self.vault == o.vault && self.group == o.group && self.found_in == o.found_in && self.hit == o.hit && self.tags == o.tags
+        self.path == o.path && self.size == o.size && self.mtime == o.mtime && self.used == o.used && self.more == o.more && self.is_dir == o.is_dir && self.vault == o.vault && self.group == o.group && self.found_in == o.found_in && self.hit == o.hit && self.near == o.near && self.tags == o.tags
     }
     /// What it is, for people; the name of a text.
     pub fn kind(&self) -> &'static str {
@@ -82,7 +84,7 @@ impl Entry {
     /// Something inside an archive; `file` is the archive.
     fn packed(file: &Path, i: &pack::Item) -> Entry {
         let name = i.path.file_name().map_or(String::new(), |s| s.to_string_lossy().into_owned());
-        Entry { key: glib::FilenameCollationKey::from(name.as_str()), name, path: file.join(&i.path), is_dir: i.what == pack::What::Dir, is_link: matches!(i.what, pack::What::Link(_)), vault: false, size: i.size, mtime: i.mtime, more: More::default(), used: None, found_in: None, hit: None, tags: vec![], group: None }
+        Entry { key: glib::FilenameCollationKey::from(name.as_str()), name, path: file.join(&i.path), is_dir: i.what == pack::What::Dir, is_link: matches!(i.what, pack::What::Link(_)), vault: false, size: i.size, mtime: i.mtime, more: More::default(), used: None, found_in: None, hit: None, near: false, tags: vec![], group: None }
     }
     pub fn new(path: PathBuf) -> Entry {
         if let Some(i) = pack::recall(&path) {
@@ -90,7 +92,7 @@ impl Entry {
         }
         let name = path.file_name().map_or("/".into(), |s| s.to_string_lossy().into_owned());
         let is_link = path.is_symlink();
-        let mut e = Entry { key: glib::FilenameCollationKey::from(name.as_str()), name, path, is_dir: false, is_link, vault: false, size: 0, mtime: 0, more: More::default(), used: None, found_in: None, hit: None, tags: vec![], group: None };
+        let mut e = Entry { key: glib::FilenameCollationKey::from(name.as_str()), name, path, is_dir: false, is_link, vault: false, size: 0, mtime: 0, more: More::default(), used: None, found_in: None, hit: None, near: false, tags: vec![], group: None };
         e.stat();
         e
     }
@@ -126,7 +128,7 @@ pub fn load(dir: &Path, stop: &AtomicBool, send: impl Fn(Loaded)) {
     for d in rd.flatten() {
         let name = d.file_name().to_string_lossy().into_owned();
         let t = d.file_type().ok();
-        v.push(Entry { key: glib::FilenameCollationKey::from(name.as_str()), name, path: d.path(), vault: false, is_dir: t.is_some_and(|t| t.is_dir()), is_link: t.is_some_and(|t| t.is_symlink()), size: 0, mtime: 0, more: More::default(), used: None, found_in: None, hit: None, tags: vec![], group: None });
+        v.push(Entry { key: glib::FilenameCollationKey::from(name.as_str()), name, path: d.path(), vault: false, is_dir: t.is_some_and(|t| t.is_dir()), is_link: t.is_some_and(|t| t.is_symlink()), size: 0, mtime: 0, more: More::default(), used: None, found_in: None, hit: None, near: false, tags: vec![], group: None });
     }
     let (start, mut early) = (Instant::now(), false);
     for i in 0..v.len() {
@@ -144,17 +146,16 @@ pub fn load(dir: &Path, stop: &AtomicBool, send: impl Fn(Loaded)) {
 }
 
 /// The recent files that still exist, of those whose name contains `q`.
-pub fn recent(list: Vec<(PathBuf, i64)>, q: &str, stop: &AtomicBool, send: impl Fn(Loaded)) {
-    let has = matcher(q);
+pub fn recent(list: Vec<(PathBuf, i64)>, q: &str, near: bool, stop: &AtomicBool, send: impl Fn(Loaded)) {
+    let has = matcher(q, near);
     let (mut v, start, mut early) = (vec![], Instant::now(), false);
     for (p, at) in list {
         if stop.load(Ordering::Relaxed) {
             return;
         }
-        if !p.file_name().is_some_and(|n| has(&n.to_string_lossy())) || !p.is_file() {
-            continue;
-        }
+        let Some(near) = p.file_name().and_then(|n| has(&n.to_string_lossy())).filter(|_| p.is_file()) else { continue };
         let mut e = Entry::new(p);
+        e.near = near;
         e.used = Some(at);
         e.found_in = e.path.parent().map(crate::system::title);
         v.push(e);
@@ -167,17 +168,17 @@ pub fn recent(list: Vec<(PathBuf, i64)>, q: &str, stop: &AtomicBool, send: impl 
 }
 /// Files with all these tags that still exist, of those whose name contains
 /// `q`; below one folder, or from anywhere.
-pub fn tagged(known: &crate::tags::Known, names: &[String], under: Option<&Path>, q: &str, stop: &AtomicBool, send: impl Fn(Loaded)) {
-    let has = matcher(q);
+#[allow(clippy::too_many_arguments)]
+pub fn tagged(known: &crate::tags::Known, names: &[String], under: Option<&Path>, q: &str, near: bool, stop: &AtomicBool, send: impl Fn(Loaded)) {
+    let has = matcher(q, near);
     let (mut v, start, mut early) = (vec![], Instant::now(), false);
     for p in known.files(names, under) {
         if stop.load(Ordering::Relaxed) {
             return;
         }
-        if !p.file_name().is_some_and(|n| has(&n.to_string_lossy())) || !crate::ops::exists(&p) {
-            continue;
-        }
+        let Some(near) = p.file_name().and_then(|n| has(&n.to_string_lossy())).filter(|_| crate::ops::exists(&p)) else { continue };
         let mut e = Entry::new(p);
+        e.near = near;
         // the file knows better than the index
         if !names.iter().all(|n| known.has(&e.tags, n)) {
             continue;
@@ -192,10 +193,20 @@ pub fn tagged(known: &crate::tags::Known, names: &[String], under: Option<&Path>
     crate::tags::save();
     send(Loaded::Full(v));
 }
-/// Does a name contain this? Also without vowel points and accents.
-fn matcher(q: &str) -> impl Fn(&str) -> bool {
-    let (q, plain) = (q.to_lowercase(), crate::find::fold(q));
-    move |n| n.to_lowercase().contains(&q) || !plain.trim().is_empty() && crate::find::fold(n).contains(plain.trim())
+/// Does a name contain this, exactly or nearly? None if it does not. Vowel
+/// points and accents make no difference, nor does the order of the words.
+fn matcher(q: &str, near: bool) -> impl Fn(&str) -> Option<bool> {
+    let (q, plain, terms) = (q.to_lowercase(), crate::find::fold(q), crate::find::Terms::new(q));
+    move |n| {
+        if n.to_lowercase().contains(&q) {
+            return Some(false);
+        }
+        let f = crate::find::fold(n);
+        if !plain.trim().is_empty() && f.contains(plain.trim()) || terms.has(&f) {
+            return Some(false);
+        }
+        (near && terms.near(&f, false, false, 1).is_some()).then_some(true)
+    }
 }
 
 /// Of several items with one name, the last, as when they are unpacked.
@@ -206,22 +217,25 @@ fn once<'a>(l: impl Iterator<Item = &'a pack::Item>) -> impl Iterator<Item = &'a
 }
 
 pub const MAX_FOUND: usize = 5000;
+/// Of what is only nearly the same, more would be of no use.
+pub const MAX_NEAR: usize = 300;
 /// Looks for names containing `q` under `dir`, sending results in batches.
-pub fn search(dir: &Path, q: &str, hidden: bool, stop: &AtomicBool, send: impl Fn(Vec<Entry>)) {
-    let has = matcher(q);
+pub fn search(dir: &Path, q: &str, hidden: bool, near: bool, stop: &AtomicBool, send: impl Fn(Vec<Entry>)) {
+    let has = matcher(q, near);
     if let Some((file, inner)) = pack::split(dir) {
         let Ok(l) = pack::list(&file, stop) else { return };
         let hits = l.iter().filter(|i| i.path != inner && i.path.starts_with(&inner) && i.path.file_name().is_some_and(|n| {
             let n = n.to_string_lossy();
-            (hidden || !n.starts_with('.')) && has(&n)
+            (hidden || !n.starts_with('.')) && has(&n).is_some()
         }));
         return send(once(hits).take(MAX_FOUND).map(|i| {
             let mut e = Entry::packed(&file, i);
             e.found_in = e.path.parent().and_then(|p| p.file_name()).map(|s| s.to_string_lossy().into_owned());
+            e.near = has(&e.name) == Some(true);
             e
         }).collect());
     }
-    let (mut todo, mut batch, mut n, mut last) = (std::collections::VecDeque::from([dir.to_path_buf()]), vec![], 0, Instant::now());
+    let (mut todo, mut batch, mut n, mut alike, mut last) = (std::collections::VecDeque::from([dir.to_path_buf()]), vec![], 0, 0, Instant::now());
     while let Some(d) = todo.pop_front() {
         let Ok(rd) = std::fs::read_dir(&d) else { continue };
         for f in rd.flatten() {
@@ -236,11 +250,12 @@ pub fn search(dir: &Path, q: &str, hidden: bool, stop: &AtomicBool, send: impl F
             if f.file_type().is_ok_and(|t| t.is_dir()) {
                 todo.push_back(f.path());
             }
-            if has(&name) {
+            if let Some(near) = has(&name).filter(|near| !near || alike < MAX_NEAR) {
                 let mut e = Entry::new(f.path());
+                e.near = near;
                 e.found_in = Some(d.file_name().map_or("/".into(), |s| s.to_string_lossy().into_owned()));
                 batch.push(e);
-                n += 1;
+                *(if near { &mut alike } else { &mut n }) += 1;
             }
         }
         if !batch.is_empty() && last.elapsed() > Duration::from_millis(120) {
@@ -274,6 +289,21 @@ pub fn group(v: &mut [Entry], by: &str, sort: &str, desc: bool, dirs_first: bool
             _ => None,
         };
     }
+}
+/// Puts what was only nearly found last, under a heading of its own. Says
+/// how many there are.
+pub fn near_last(v: &mut [Entry]) -> usize {
+    let n = v.iter().filter(|e| e.near).count();
+    if n > 0 {
+        for e in v {
+            if e.near {
+                e.group = Some((i64::MAX, crate::i18n::tr("near").into()));
+            } else if e.group.is_none() {
+                e.group = Some((i64::MIN, crate::i18n::tr("near_not").into()));
+            }
+        }
+    }
+    n
 }
 pub fn sort(v: &mut [Entry], by: &str, desc: bool, dirs_first: bool) {
     let known = crate::tags::known();
@@ -417,7 +447,7 @@ mod tests {
         let list = |names: &[(&str, i64)]| names.iter().map(|(n, d)| (t.path().join(n), d * day + 40000)).collect::<Vec<_>>();
         let run = |q: &str| {
             let o = std::cell::RefCell::new(vec![]);
-            recent(list(&[("gone.txt", 9), ("old.txt", 3), ("new.txt", 8), ("מכתב.txt", 8), ("", 8)]), q, &AtomicBool::new(false), |l| if let Loaded::Full(v) = l { *o.borrow_mut() = v });
+            recent(list(&[("gone.txt", 9), ("old.txt", 3), ("new.txt", 8), ("מכתב.txt", 8), ("", 8)]), q, false, &AtomicBool::new(false), |l| if let Loaded::Full(v) = l { *o.borrow_mut() = v });
             o.into_inner()
         };
         let mut v = run("");
@@ -430,6 +460,27 @@ mod tests {
         assert_eq!(names(&run("מִכְתָּב")), ["מכתב.txt"]);
     }
     #[test]
+    fn similar_names_come_last() {
+        let t = tempfile::tempdir().unwrap();
+        for n in ["הַשֻּׁלְחָן.txt", "שולחן ישן.txt", "ישן - שולחן.txt", "שולחו.txt", "אחר.txt"] {
+            fs::write(t.path().join(n), n).unwrap();
+        }
+        let go = |q: &str, near: bool| {
+            let v = std::cell::RefCell::new(vec![]);
+            search(t.path(), q, false, near, &AtomicBool::new(false), |b| v.borrow_mut().extend(b));
+            let mut v = v.into_inner();
+            let n = near_last(&mut v);
+            sort(&mut v, "name", false, true);
+            (v.iter().map(|e| e.name.clone()).collect::<Vec<_>>(), n)
+        };
+        let (v, n) = go("שולחן", true);
+        assert_eq!((v.len(), n), (4, 2));
+        assert!(v[..2].iter().all(|n| n.contains("שולחן")), "{v:?}");
+        assert_eq!(go("שולחן", false).0.len(), 2);
+        // the words in any order are found, not only similar
+        assert_eq!(go("שולחן ישן", true), (vec!["ישן - שולחן.txt".into(), "שולחן ישן.txt".into()], 0));
+    }
+    #[test]
     fn missing_and_search() {
         let t = tempfile::tempdir().unwrap();
         load(&t.path().join("x"), &AtomicBool::new(false), |l| assert!(matches!(l, Loaded::Gone)));
@@ -439,7 +490,7 @@ mod tests {
         std::os::unix::fs::symlink(t.path(), t.path().join("a/loop")).unwrap();
         let run = |h| {
             let o = std::cell::RefCell::new(vec![]);
-            search(t.path(), "report", h, &AtomicBool::new(false), |b| o.borrow_mut().extend(b));
+            search(t.path(), "report", h, false, &AtomicBool::new(false), |b| o.borrow_mut().extend(b));
             o.into_inner()
         };
         assert_eq!(names(&run(false)), ["Report.PDF"]);

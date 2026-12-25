@@ -769,5 +769,21 @@
  "vl_copied": "Copied, for one minute",
  "vl_sure_check": "The password is saved, and I understand that it cannot be recovered",
  "vl_back": "Back",
- "vl_change_go": "Change the password"
+ "vl_change_go": "Change the password",
+ "near": "Similar",
+ "near_not": "Found",
+ "near1": "One similar result, at the end",
+ "nears": "{n} similar results, at the end",
+ "s_near": "In searches, also show similar words: with a typo, or in full or defective Hebrew spelling",
+ "fitted1": "This drive does not take the name {a}, so it is now {b}",
+ "fitted": "{n} names had to change for this drive, such as {b}",
+ "merge": "Merge",
+ "merge_note": "Merging puts what is new into the folder that is there. If a file differs, you will be asked.",
+ "merge_look": "Comparing the folders",
+ "merge1": "{n} is different in the two folders",
+ "merges": "{n} files are different in the two folders",
+ "merge_none": "Everything is already there",
+ "paste_pic": "Paste the picture as a file",
+ "pic_name": "Picture",
+ "pic_none": "The picture could not be read"
 }

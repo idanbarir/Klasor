@@ -180,6 +180,8 @@ pub struct Config {
     pub beside: Vec<Option<PathBuf>>,
     /// The search looks inside files, not at their names.
     pub search_inside: bool,
+    /// Also finds words with a letter wrong, or in the other spelling.
+    pub search_near: bool,
     /// The info panel while a tab is split.
     pub split_info: bool,
     /// The recent files were added to a sidebar from before 0.9.
@@ -248,6 +250,7 @@ impl Default for Config {
             beside: vec![],
             split_info: false,
             search_inside: false,
+            search_near: true,
             knows_recent: false,
             check_moves: true,
             servers: vec![],

@@ -31,11 +31,14 @@ Klasor is meant to need no getting used to: if you have ever used a file manager
 - **Vaults**: folders whose files and file names are encrypted by [gocryptfs](https://nuetzlich.net/gocryptfs/) (`sudo apt install gocryptfs`). With the password they open like any other folder, and lock again when they are not used. A forgotten password cannot be recovered; an optional hint can remind you of it, and lies unencrypted in the vault's folder. In a synced folder only the encrypted files reach the cloud. Klasor keeps names from a vault out of its settings, tags and the list of recent files; other apps you open the files with may still remember them
 - **Servers**: Windows shares and storage devices (SMB), WebDAV, SFTP and FTP open as folders and stay in the sidebar, connected in one click. Passwords go to the system's keyring only
 - Drives and servers with a button to remove them safely
+- **Merge folders** of the same name: what is new goes in, what is the same stays, and you decide about files that differ. All of it can be undone
+- **Paste a picture** from the clipboard as a file, such as a screenshot
+- Names that Windows drives refuse are changed on the way there, and you are told: `ת"ז.pdf` arrives as `ת״ז.pdf`
 - Drag and drop between folders, tabs, the path bar, the sidebar and other programs
 - Right-click any folder in the path bar: open it in a terminal, a new tab or the other side, or copy its path
 - Clear file icons that say what a file is, or the icons of the apps that open them
 - An information panel with previews, page and word counts, dimensions and lengths
-- Search in a folder and everything inside it, by name or **inside the files**: Word, OpenDocument, PDF, spreadsheets, slides, e-books and plain text. Vowel points, accents and letter case make no difference, and Quick look opens where the words are
+- Search in a folder and everything inside it, by name or **inside the files**: Word, OpenDocument, PDF, spreadsheets, slides, e-books and plain text. Vowel points, accents and letter case make no difference, and Quick look opens where the words are. Words that are nearly the same are listed apart, below: with a typo, or in full or defective Hebrew spelling (שולחן, שלחן)
 - Open in the default app or another one, open in a terminal
 - English and Hebrew interface, fully right to left, and mixed-direction file names shown correctly
 - Light and dark, five color schemes, date formats, single or double click, and a right-click menu you can trim

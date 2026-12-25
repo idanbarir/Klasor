@@ -1,8 +1,8 @@
 //! Looking for words inside files. Letters are compared by what they say:
 //! case, vowel points, accents, kinds of quotes and of hyphens make no
-//! difference.
+//! difference. Words that are nearly the same are found apart (`Terms::near`).
 
-use crate::files::{Entry, MAX_FOUND};
+use crate::files::{Entry, MAX_FOUND, MAX_NEAR};
 use crate::{doc, format, pdf};
 use roxmltree::{Document, Node};
 use std::collections::{HashMap, VecDeque};
@@ -124,6 +124,10 @@ fn tight(s: &str) -> String {
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Terms {
     words: Vec<String>,
+    /// For each word, what is like it; none for one that is taken literally.
+    like: Vec<Option<Like>>,
+    /// Show words that are nearly the same, too.
+    loose: bool,
 }
 impl Terms {
     pub fn new(q: &str) -> Terms {
@@ -151,10 +155,18 @@ impl Terms {
         }
         let mut words: Vec<String> = words.iter().map(|w| fold(w).trim().to_string()).filter(|w| !w.is_empty()).collect();
         words.dedup();
-        Terms { words }
+        Terms { like: words.iter().map(|w| Like::new(w)).collect(), words, loose: false }
+    }
+    /// The same words, as they were found in a file: exactly or nearly.
+    pub fn as_found(&self, near: bool) -> Terms {
+        Terms { loose: near, ..self.clone() }
     }
     pub fn none(&self) -> bool {
         self.words.is_empty()
+    }
+    /// Are all the words in this folded text?
+    pub fn has(&self, text: &str) -> bool {
+        !self.none() && self.words.iter().all(|w| text.contains(w.as_str()))
     }
     /// Where the words are in folded text: first where they stand together,
     /// if they do anywhere. None unless every word is there.
@@ -177,26 +189,147 @@ impl Terms {
         if !v.is_empty() {
             return Some(v);
         }
-        let mut v: Vec<_> = self.words.iter().flat_map(|w| places(w)).collect();
-        v.sort_unstable();
-        // one within or across another becomes one
-        let mut out: Vec<(usize, usize)> = vec![];
-        for (a, b) in v {
-            match out.last_mut() {
-                Some(l) if a < l.1 => l.1 = l.1.max(b),
-                _ => out.push((a, b)),
+        Some(joined(self.words.iter().flat_map(|w| places(w)).collect()))
+    }
+    /// Like `find`, for words that are there with a letter wrong, or in the
+    /// other spelling (שולחן, שלחן). In whole texts, with their many words, a
+    /// `strict` look keeps out most of what only happens to be alike.
+    pub fn near(&self, text: &str, broken: bool, strict: bool, most: usize) -> Option<Vec<(usize, usize)>> {
+        let mut v: Vec<Vec<(usize, usize)>> = self.words.iter().map(|w| text.match_indices(w.as_str()).take(most).map(|(i, m)| (i, i + m.len())).collect()).collect();
+        let todo: Vec<(usize, &Like)> = (0..v.len()).filter(|i| v[*i].is_empty()).map(|i| Some((i, self.like[i].as_ref()?))).collect::<Option<_>>()?;
+        if todo.is_empty() {
+            return None;
+        }
+        let mut c: Vec<char> = vec![];
+        for t in text.split(|c: char| !c.is_alphanumeric() && !matches!(c, '"' | '\'')) {
+            let t = t.trim_matches(['"', '\'']);
+            if t.len() < 3 {
+                continue;
+            }
+            let at = t.as_ptr() as usize - text.as_ptr() as usize;
+            c.clear();
+            c.extend(t.chars());
+            let place = |i: usize| at + c[..i].iter().map(|c| c.len_utf8()).sum::<usize>();
+            for (i, l) in &todo {
+                if v[*i].len() < most {
+                    if let Some((a, b)) = l.within(&c, broken, strict) {
+                        v[*i].push((place(a), place(b)));
+                    }
+                }
+            }
+            if todo.iter().all(|(i, _)| v[*i].len() >= most) {
+                break;
             }
         }
-        Some(out)
+        (!v.iter().any(|v| v.is_empty())).then(|| joined(v.concat()))
     }
     /// The words in a text that is on show, as places counted in letters.
     pub fn spans(&self, raw: &str) -> Vec<(usize, usize)> {
-        self.find(&fold(raw), false, 2000).map(|v| locate(raw, false, &v).into_iter().map(|x| x.0).collect()).unwrap_or_default()
+        let t = fold(raw);
+        self.find(&t, false, 2000).or_else(|| self.near(&t, false, true, 2000).filter(|_| self.loose)).map(|v| locate(raw, false, &v).into_iter().map(|x| x.0).collect()).unwrap_or_default()
     }
     /// How to write words that were found without their gaps.
     fn say(&self, found: &str) -> Option<String> {
-        self.words.iter().cloned().chain([self.words.join(" ")]).find(|w| tight(w) == found)
+        self.words.iter().cloned().chain([self.words.join(" ")]).find(|w| tight(w) == found).or_else(|| (!found.contains(' ')).then(|| found.to_string()))
     }
+}
+/// In order; one within or across another becomes one.
+fn joined(mut v: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
+    v.sort_unstable();
+    let mut out: Vec<(usize, usize)> = vec![];
+    for (a, b) in v {
+        match out.last_mut() {
+            Some(l) if a < l.1 => l.1 = l.1.max(b),
+            _ => out.push((a, b)),
+        }
+    }
+    out
+}
+
+/// A word, and how it is told that another is nearly the same.
+#[derive(Clone, Debug, PartialEq)]
+struct Like {
+    word: Vec<char>,
+    thin: Vec<char>,
+}
+fn hebrew(c: char) -> bool {
+    matches!(c, 'א'..='ת')
+}
+/// Numbers of the letters that stay without the ו and י inside Hebrew words,
+/// which full spelling adds and pointed text leaves out.
+fn thin(w: &[char]) -> impl Iterator<Item = usize> + '_ {
+    let inner = |i: usize| i > 0 && i + 1 < w.len() && hebrew(w[i - 1]) && hebrew(w[i + 1]);
+    (0..w.len()).filter(move |&i| !(matches!(w[i], 'ו' | 'י') && inner(i)))
+}
+impl Like {
+    /// Short words and numbers are like too many others.
+    fn new(w: &str) -> Option<Like> {
+        let word: Vec<char> = w.chars().collect();
+        let fine = word.len() >= 4 && word.iter().all(|c| c.is_alphabetic() || matches!(c, '"' | '\''));
+        fine.then(|| Like { thin: thin(&word).map(|i| word[i]).collect(), word })
+    }
+    /// Which part of the word `t` is like this one, if any.
+    fn within(&self, t: &[char], broken: bool, strict: bool) -> Option<(usize, usize)> {
+        let heb = hebrew(self.word[0]);
+        if heb != hebrew(t[0]) && !broken {
+            return None;
+        }
+        if heb && self.thin.len() >= 3 {
+            // the short words that are written together with the next one
+            let mut from = 0;
+            loop {
+                let rest = &t[from..];
+                let mut left = thin(rest).map(|i| rest[i]);
+                if self.thin.iter().all(|c| left.next() == Some(*c)) {
+                    let more = left.count();
+                    // an ending may follow, but not on a very short word
+                    if more == 0 || more <= 3 && self.thin.len() > 3 {
+                        return Some((from, t.len()));
+                    }
+                }
+                if from == 2 || from + 3 >= t.len() || !"ומשהכלב".contains(t[from]) {
+                    break;
+                }
+                from += 1;
+            }
+            // a pointed line of a PDF, all in one piece
+            if broken && self.thin.len() > 3 && t.len() > self.word.len() + 5 {
+                let keep: Vec<usize> = thin(t).collect();
+                if let Some(w) = keep.windows(self.thin.len()).find(|w| w.iter().zip(&self.thin).all(|(i, c)| t[*i] == *c)) {
+                    return Some((w[0], w[w.len() - 1] + 1));
+                }
+            }
+        }
+        let n = self.word.len();
+        if strict && n < 5 {
+            return None;
+        }
+        let most = if n >= 8 { 2 } else { 1 };
+        let go = |from: usize| {
+            let rest = &t[from..];
+            // the first letter is seldom the wrong one
+            let first = rest[0] == self.word[0] || !strict && n >= 6;
+            (first && rest.len() + most >= n && rest.len() <= n + most + if strict { 0 } else { 3 } && slips(&self.word, rest, !strict) <= most).then_some((from, t.len()))
+        };
+        go(0).or_else(|| if heb && t.len() > 4 && "ומשהכלב".contains(t[0]) { go(1) } else { None })
+    }
+}
+/// How many letters are wrong, missing, too many or swapped with the next, to
+/// get from one word to the other, or to the beginning of it.
+fn slips(a: &[char], b: &[char], begin: bool) -> usize {
+    let mut old: Vec<usize> = vec![];
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for i in 1..=a.len() {
+        let mut new = vec![i; b.len() + 1];
+        for j in 1..=b.len() {
+            new[j] = (row[j - 1] + usize::from(a[i - 1] != b[j - 1])).min(row[j] + 1).min(new[j - 1] + 1);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                new[j] = new[j].min(old[j - 2] + 1);
+            }
+        }
+        old = std::mem::replace(&mut row, new);
+    }
+    if begin { row.into_iter().min().unwrap() } else { row[b.len()] }
 }
 type Span = (usize, usize);
 /// From places in the folded text to places in the text itself, in letters
@@ -468,17 +601,19 @@ fn tags(s: &str) -> String {
 // ---- the search ----
 
 /// Reads what is under `dir` on a few threads and sends what has the words.
-/// `seen` counts the files that were read.
-pub fn contents(dir: &Path, q: &str, hidden: bool, stop: &Arc<AtomicBool>, seen: &Arc<AtomicU64>, send: impl Fn(Entry) + Send + Clone + 'static) {
+/// `seen` counts the files that were read. With `near`, files where the words
+/// are nearly the same come too, marked as such.
+#[allow(clippy::too_many_arguments)]
+pub fn contents(dir: &Path, q: &str, hidden: bool, near: bool, stop: &Arc<AtomicBool>, seen: &Arc<AtomicU64>, send: impl Fn(Entry) + Send + Clone + 'static) {
     let terms = Arc::new(Terms::new(q));
     if terms.none() {
         return;
     }
     let (tx, rx) = async_channel::bounded::<(PathBuf, String, std::fs::Metadata)>(200);
-    let found = Arc::new(AtomicU64::new(0));
+    let (found, alike) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
     let threads: Vec<_> = (0..std::thread::available_parallelism().map_or(2, |n| n.get().clamp(2, 4)))
         .filter_map(|_| {
-            let (rx, terms, stop, seen, found, send) = (rx.clone(), terms.clone(), stop.clone(), seen.clone(), found.clone(), send.clone());
+            let (rx, terms, stop, seen, found, alike, send) = (rx.clone(), terms.clone(), stop.clone(), seen.clone(), found.clone(), alike.clone(), send.clone());
             // deeply nested documents need a deep stack
             std::thread::Builder::new().stack_size(64 << 20).spawn(move || {
                 while let Ok((p, ext, m)) = rx.recv_blocking() {
@@ -488,11 +623,14 @@ pub fn contents(dir: &Path, q: &str, hidden: bool, stop: &Arc<AtomicBool>, seen:
                     let t = text(&p, &ext, &m);
                     seen.fetch_add(1, Relaxed);
                     let Some(t) = t else { continue };
-                    let Some(v) = terms.find(&t.fold, t.broken, 20) else { continue };
+                    let exact = terms.find(&t.fold, t.broken, 20);
+                    let close = exact.is_none();
+                    let Some(v) = exact.or_else(|| terms.near(&t.fold, t.broken, true, 20).filter(|_| near && alike.load(Relaxed) < MAX_NEAR as u64)) else { continue };
                     let mut e = Entry::new(p);
+                    e.near = close;
                     e.found_in = e.path.parent().map(|d| d.file_name().map_or("/".into(), |s| s.to_string_lossy().into_owned()));
                     e.hit = Some(Arc::new(hit(&t, &terms, &v, ext == "pdf")));
-                    found.fetch_add(1, Relaxed);
+                    (if close { &alike } else { &found }).fetch_add(1, Relaxed);
                     send(e);
                 }
             }).ok()
@@ -571,6 +709,35 @@ mod tests {
         assert!(!has("ישנה חדשה", "אהבה ישנה"));
     }
     #[test]
+    fn nearly_the_same() {
+        let near = |q: &str, t: &str, strict: bool| {
+            let t = fold(t);
+            Terms::new(q).near(&t, false, strict, 9).map(|v| v.iter().map(|x| t[x.0..x.1].to_string()).collect::<Vec<_>>().join(" "))
+        };
+        let is = |s: &str| Some(s.to_string());
+        // full and defective spelling, also with what is written before a word
+        assert_eq!(near("שולחן", "על הַשֻּׁלְחָן הגדול", true), is("שלחן"));
+        assert_eq!(near("שלחן", "ליד השולחנות", true), None);
+        assert_eq!(near("תוכנית", "תכנית עבודה", true), is("תכנית"));
+        assert_eq!(near("תכניות", "שבתוכניות", true), is("תוכניות"));
+        assert_eq!(near("אימא", "אמא", true), is("אמא"));
+        assert_eq!(near("אימא", "אמאית", true), None);
+        // slips of the keyboard
+        for (q, t) in [("חשבנוית", "חשבונית 2024.pdf"), ("invioce", "Invoices_March.pdf"), ("recieved", "received"), ("המסכמים", "המסמכים"), ("משכנתה", "משכנתא")] {
+            assert!(near(q, t, false).is_some(), "{q}");
+        }
+        for (q, t) in [("2024", "2025"), ("report1", "report2"), ("חוזה", "תורה"), ("קול", "קל"), ("שלום", "מלחמה"), ("house", "mouse"), ("\"דוח שנתי\"", "דוח שנתו")] {
+            assert_eq!(near(q, t, false), None, "{q}");
+        }
+        // every word must be there, and what is there exactly is no news
+        assert_eq!(near("חשבנוית מרץ", "חשבונית אפריל", false), None);
+        assert_eq!(near("חשבנוית מרץ", "מרץ חשבונית", false), is("מרץ חשבונית"));
+        assert_eq!(near("חשבונית", "חשבונית", false), None);
+        // only shown where the file was found that way
+        assert!(Terms::new("שולחן").spans("שֻׁלְחָן").is_empty());
+        assert_eq!(Terms::new("שולחן").as_found(true).spans("הַשֻּׁלְחָן"), [(2, 11)]);
+    }
+    #[test]
     fn places_in_the_text() {
         let raw = "שָׁלוֹם  עֲלֵיכֶם, שלום";
         let s = Terms::new("שלום עליכם").spans(raw);
@@ -610,6 +777,11 @@ mod tests {
         // two words far apart, and lines without points keep their gaps
         assert_eq!(get("הים העיר").unwrap().marks.len(), 2);
         assert!(get("ילבנ").is_none() && get("בליניקוד").is_none() && get("\"הלבנה העיר\"").is_none());
+        // the other spelling, in a line without gaps
+        let q = Terms::new("העיר שוכנית");
+        let v = q.near(&t.fold, true, true, 20).unwrap();
+        let h = hit(&t, &q, &v, true);
+        assert_eq!(h.marks.iter().map(|m| &h.text[m.0 as usize..m.1 as usize]).collect::<Vec<_>>(), ["העיר", "שוכנת"]);
         // only a PDF breaks words
         assert!(Terms::new("הלבנה").find(&Text::new(raw.into(), false).fold, false, 9).is_none());
     }
@@ -638,7 +810,7 @@ mod tests {
         let go = |q: &str, hidden: bool| {
             let v = Arc::new(Mutex::new(vec![]));
             let v2 = v.clone();
-            contents(t.path(), q, hidden, &Arc::default(), &Arc::default(), move |e| v2.lock().unwrap().push(e.name));
+            contents(t.path(), q, hidden, false, &Arc::default(), &Arc::default(), move |e| v2.lock().unwrap().push(e.name));
             let mut v = v.lock().unwrap().clone();
             v.sort();
             v

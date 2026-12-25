@@ -1216,6 +1216,13 @@ impl Win {
         self.ui().toast_undo.set_visible(true);
         self.ui().toast.set_can_target(true);
     }
+    /// Adds a line to what is being said, or says it.
+    pub fn toast_more(self: &Rc<Self>, t: &str) {
+        let ui = self.ui();
+        let undo = ui.toast_undo.is_visible();
+        let now = if ui.toast.reveals_child() { format!("{}\n{t}", ui.toast_text.text()) } else { t.into() };
+        if undo { self.toast_undo(&now) } else { self.toast(&now) }
+    }
     pub fn toast(self: &Rc<Self>, t: &str) {
         let ui = self.ui();
         ui.toast_undo.set_visible(false);
@@ -1739,7 +1746,7 @@ impl Win {
         r.push(item("cut", tr("cut"), "Ctrl+X", on(|w, _| work::put(w, w.paths(), true))));
         r.push(item("copy", tr("copy"), "Ctrl+C", on(|w, _| work::put(w, w.paths(), false))));
         if !self.in_list() && work::can_paste(&WidgetExt::display(&self.window)) {
-            r.push(item("paste", tr("paste"), "Ctrl+V", on(|w, _| work::paste(w))));
+            r.push(item("paste", work::paste_name(&WidgetExt::display(&self.window)), "Ctrl+V", on(|w, _| work::paste(w))));
         }
         if has("move_to") {
             r.push(item("mv", tr("move_to"), "", on(|w, _| work::choose(w, w.paths(), false))));
@@ -1863,7 +1870,7 @@ impl Win {
             if let Some((at, w)) = Some(self.dir()).filter(|d| vault::is_top(d)).map(|d| (d, self.clone())) {
                 r.push(item("l/lock", tr("vl_lock"), "", move || vault::lock(&w, &at, |_| {})));
             }
-            r.push(item_if(work::can_paste(&WidgetExt::display(&self.window)), "paste", tr("paste"), "Ctrl+V", on(work::paste)));
+            r.push(item_if(work::can_paste(&WidgetExt::display(&self.window)), "paste", work::paste_name(&WidgetExt::display(&self.window)), "Ctrl+V", on(work::paste)));
         }
         r.push(Row::Sep);
         if self.other().is_some() && !self.in_trash() {

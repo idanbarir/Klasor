@@ -72,7 +72,7 @@ fn parse(b: &[u8]) -> Vec<Open> {
     }).collect()
 }
 /// "\040" for a space, as the kernel writes it.
-fn octal(b: &[u8]) -> Vec<u8> {
+pub fn octal(b: &[u8]) -> Vec<u8> {
     plain(b, b'\\', 3, 8)
 }
 fn plain(b: &[u8], mark: u8, len: usize, base: u32) -> Vec<u8> {

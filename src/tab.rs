@@ -287,7 +287,7 @@ impl Tab {
         let stop: Stop = Arc::new(AtomicBool::new(false));
         self.stop.replace(stop.clone());
         let (dir, q) = (self.dir(), self.query.borrow().trim().to_string());
-        let hidden = config::get(|c| c.hidden);
+        let (hidden, near) = config::get(|c| (c.hidden, c.search_near));
         self.state.set(State::Loading);
         let inside = self.inside();
         let recent = system::is_recent(&dir);
@@ -310,9 +310,9 @@ impl Tab {
                 match list {
                     _ if tagged.is_some() => {
                         let (names, rest, under) = tagged.unwrap();
-                        files::tagged(&known, &names, under.as_deref(), &rest, &stop, send)
+                        files::tagged(&known, &names, under.as_deref(), &rest, near, &stop, send)
                     }
-                    Some(l) => files::recent(l, &q, &stop, send),
+                    Some(l) => files::recent(l, &q, near, &stop, send),
                     None => files::load(&d, &stop, send),
                 }
             });
@@ -347,7 +347,7 @@ impl Tab {
             if inside {
                 let seen: Arc<AtomicU64> = Arc::default();
                 let s = seen.clone();
-                std::thread::spawn(move || crate::find::contents(&dir, &q, hidden, &stop, &s, move |e| { let _ = tx.send_blocking(vec![e]); }));
+                std::thread::spawn(move || crate::find::contents(&dir, &q, hidden, near, &stop, &s, move |e| { let _ = tx.send_blocking(vec![e]); }));
                 // how far it got
                 let (t, my) = (Rc::downgrade(self), my.clone());
                 glib::timeout_add_local(std::time::Duration::from_millis(250), move || {
@@ -356,7 +356,7 @@ impl Tab {
                     if t.state.get() == State::Loading { glib::ControlFlow::Continue } else { glib::ControlFlow::Break }
                 });
             } else {
-                std::thread::spawn(move || files::search(&dir, &q, hidden, &stop, |b| { let _ = tx.send_blocking(b); }));
+                std::thread::spawn(move || files::search(&dir, &q, hidden, near, &stop, |b| { let _ = tx.send_blocking(b); }));
             }
             glib::spawn_future_local(async move {
                 tab.show(&win);
@@ -435,8 +435,12 @@ impl Tab {
         let (hidden, first) = config::get(|c| (c.hidden, c.dirs_first));
         let mut l: Vec<Entry> = self.all.borrow().iter().filter(|e| (hidden || !e.hidden()) && w.pick.as_ref().is_none_or(|p| p.shows(e))).cloned().collect();
         files::group(&mut l, &v.group, &v.sort, v.desc, first, glib::DateTime::now_local().map_or(0, |d| d.to_unix()));
+        let near = files::near_last(&mut l);
         files::sort(&mut l, &v.sort, v.desc, first);
-        self.head_by(v.group != "none");
+        self.head_by(v.group != "none" || near > 0);
+        if !self.inside() {
+            self.seek_note.set_text(&if near > 0 { count("near1", "nears", near) } else { String::new() });
+        }
         let n = self.store.n_items() as usize;
         let same = |i: usize, e: &Entry| self.store.item(i as u32).is_some_and(|o| o.downcast_ref::<glib::BoxedAnyObject>().unwrap().borrow::<Entry>().same(e));
         let pre = l.iter().take(n).enumerate().take_while(|(i, e)| same(*i, e)).count();
@@ -463,6 +467,10 @@ impl Tab {
             g(a).cmp(&g(b)).into()
         }));
         self.heads.set_section_sorter(s.as_ref());
+        // headings that come and go with what is found
+        if let Some(cv) = self.scroll.child().and_downcast::<gtk::ColumnView>() {
+            cv.set_header_factory(on.then(Self::header).as_ref());
+        }
     }
     /// The heading over a group: its name and how many are in it.
     fn header() -> gtk::SignalListItemFactory {
@@ -723,7 +731,7 @@ impl Tab {
             cv.set_enable_rubberband(true);
             cv.connect_activate(move |_, i| act(i));
             self.columns(w, &cv, &v, &tasks);
-            if v.group != "none" {
+            if v.group != "none" || self.heads.section_sorter().is_some() {
                 cv.set_header_factory(Some(&Self::header()));
             }
             cv.upcast()

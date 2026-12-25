@@ -1291,6 +1291,7 @@ impl Set {
         });
         self.drop(tr("s_archives"), &c.archives, [("extract", "s_ar_extract"), ("look", "s_ar_look"), ("app", "s_ar_app")].map(|(k, t)| (k.into(), tr(t).into())).into(), |c, v| c.archives = v.into());
         self.drop(tr("s_vault_idle"), &c.vault_idle, [("10m", "vi_10"), ("30m", "vi_30"), ("2h", "vi_120"), ("0", "vi_never")].map(|(k, t)| (k.into(), tr(t).into())).into(), |c, v| c.vault_idle = v.into());
+        self.sw(tr("s_near"), c.search_near, |c, v| c.search_near = v);
         self.sw(tr("s_check"), c.check_moves, |c, v| c.check_moves = v);
         self.sw(tr("s_tabs"), c.keep_tabs, |c, v| {
             c.keep_tabs = v;
