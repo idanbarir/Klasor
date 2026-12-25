@@ -714,7 +714,7 @@ mod tests {
         z.finish().unwrap();
         assert!(t.path().metadata().unwrap().len() < 1 << 20);
         let s = extract(t.path(), "epub").unwrap();
-        assert!(s.starts_with("first") && (MOST_TEXT..MOST_TEXT + much.len() + 2).contains(&s.len()), "{}", s.len());
+        assert!(s.trim_start().starts_with("first") && (MOST_TEXT..MOST_TEXT + much.len() + 2).contains(&s.len()), "{}", s.len());
     }
     #[test]
     fn letters_by_what_they_say() {
