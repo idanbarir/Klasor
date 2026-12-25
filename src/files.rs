@@ -349,6 +349,10 @@ pub fn tree_size(dir: &Path, stop: &AtomicBool) -> Option<(u64, usize)> {
     }
     let (mut todo, mut size, mut n) = (vec![dir.to_path_buf()], 0, 0);
     while let Some(d) = todo.pop() {
+        // many empty folders can wait here, too
+        if stop.load(Ordering::Relaxed) {
+            return None;
+        }
         for f in std::fs::read_dir(&d).into_iter().flatten().flatten() {
             if stop.load(Ordering::Relaxed) {
                 return None;
@@ -416,6 +420,14 @@ mod tests {
         group(&mut v, "day", "accessed", true, true, 9000);
         assert_eq!(v[0].group.as_ref().unwrap().1, "Today");
         assert_eq!(format::mode(0o754), "rwxr-xr--");
+    }
+    #[test]
+    fn sorts_by_tags() {
+        let tag: Vec<String> = crate::config::get(|c| c.tags.iter().take(3).map(|t| t.name.clone()).collect());
+        let e = |n: &str, t: &[usize]| Entry { tags: t.iter().map(|i| tag[*i].clone()).collect(), ..Entry::new(PathBuf::from("/x").join(n)) };
+        let mut v = vec![e("none", &[]), e("third", &[2]), e("both", &[1, 0]), e("first", &[0]), Entry { tags: vec!["unknown".into()], ..e("also none", &[]) }];
+        sort(&mut v, "tags", false, true);
+        assert_eq!(names(&v), ["first", "both", "third", "also none", "none"]);
     }
     #[test]
     fn grouping_keeps_the_order_inside() {

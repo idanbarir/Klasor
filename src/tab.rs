@@ -66,6 +66,12 @@ pub struct Tab {
     wired: RefCell<Vec<(glib::WeakRef<gtk::ListItem>, glib::WeakRef<gtk::Box>)>>,
     /// To be marked, and perhaps renamed, once the folder is read.
     after: RefCell<Option<(Vec<PathBuf>, bool)>>,
+    /// ... but not if something else was marked meanwhile.
+    pub shy: Cell<bool>,
+    /// The field in which a name is being changed. Until it is gone the list
+    /// stays as it is, or a file that arrives would take away what was typed.
+    naming: RefCell<Option<glib::WeakRef<gtk::Entry>>>,
+    late: Cell<bool>,
     /// Counts events; a pending click-to-rename is dropped when it moves on.
     pub slow: Cell<u32>,
     takes: Cell<bool>,
@@ -276,6 +282,9 @@ impl Tab {
             cells: RefCell::default(),
             wired: RefCell::default(),
             after: RefCell::default(),
+            shy: Cell::new(false),
+            naming: RefCell::default(),
+            late: Cell::new(false),
             slow: Cell::new(0),
             takes: Cell::new(false),
             percent: Cell::new(100),
@@ -486,6 +495,9 @@ impl Tab {
     /// Filters, sorts and shows what was read. Only the part of the list
     /// that differs is replaced, so scrolling and selection stay put.
     pub fn show(self: &Rc<Self>, w: &Rc<Win>) {
+        if self.naming() {
+            return self.late.set(true);
+        }
         let v = view_of(&self.dir());
         let (hidden, first) = config::get(|c| (c.hidden, c.dirs_first));
         let mut l: Vec<Entry> = self.all.borrow().iter().filter(|e| (hidden || !e.hidden()) && w.pick.as_ref().is_none_or(|p| p.shows(e))).cloned().collect();
@@ -508,6 +520,9 @@ impl Tab {
         }
         self.message(l.is_empty());
         w.tab_changed(self);
+    }
+    fn naming(&self) -> bool {
+        self.naming.borrow().as_ref().and_then(|f| f.upgrade()).is_some_and(|f| f.root().is_some())
     }
     fn head_by(&self, on: bool) {
         if on == self.heads.section_sorter().is_some() {
@@ -571,13 +586,20 @@ impl Tab {
     }
     /// Marks these files when they show up.
     pub fn expect(&self, p: Vec<PathBuf>, rename: bool) {
+        self.shy.set(false);
         self.after.replace(Some((p, rename)));
     }
     fn settle(self: &Rc<Self>, w: &Rc<Win>) {
+        if self.naming() {
+            return;
+        }
         if self.first.take() && self.len() > 0 && self.after.borrow().is_none() {
             return self.go_to(0);
         }
         let Some((p, rename)) = self.after.take() else { return };
+        if self.shy.take() && !self.sel.selection().is_empty() {
+            return;
+        }
         let want: HashSet<&PathBuf> = p.iter().collect();
         let hits: Vec<u32> = (0..self.len()).filter(|i| self.item(*i).is_some_and(|e| want.contains(&e.path))).collect();
         let Some(first) = hits.first().copied() else { return };
@@ -612,6 +634,8 @@ impl Tab {
         describe(&f, tr("rename"));
         name.set_visible(false);
         texts.prepend(&f);
+        self.naming.replace(Some(f.downgrade()));
+        self.late.set(false);
         let done = Rc::new(Cell::new(false));
         let end = {
             let (f, name, texts, w, p, t) = (f.downgrade(), name.downgrade(), texts.downgrade(), w.clone(), e.path.clone(), self.clone());
@@ -619,22 +643,28 @@ impl Tab {
                 if done.replace(true) {
                     return;
                 }
+                // read now: the click that ended it may give the row to another file
+                let Some(new) = f.upgrade().map(|f| f.text().trim().to_string()) else { return };
                 let (f, name, texts, w, p, t) = (f.clone(), name.clone(), texts.clone(), w.clone(), p.clone(), t.clone());
                 // the field is still handling its own event
                 glib::idle_add_local_once(move || {
-                    let Some(f) = f.upgrade() else { return };
-                    let new = f.text().trim().to_string();
                     if focus {
                         t.focus();
                     }
-                    if let Some(x) = texts.upgrade() {
-                        x.remove(&f);
+                    if let (Some(f), Some(x)) = (f.upgrade(), texts.upgrade()) {
+                        if f.parent().as_ref() == Some(x.upcast_ref()) {
+                            x.remove(&f);
+                            if let Some(n) = name.upgrade() {
+                                n.set_visible(true);
+                            }
+                        }
                     }
-                    if let Some(n) = name.upgrade() {
-                        n.set_visible(true);
+                    if t.late.take() {
+                        t.show(&w);
+                        t.settle(&w);
                     }
                     if keep {
-                        crate::work::rename(&w, p, new);
+                        crate::work::rename(&w, p, new, !focus);
                     }
                 });
             }

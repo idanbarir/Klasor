@@ -986,7 +986,8 @@ fn made(w: &Rc<Win>, s: Step) {
     remember(vec![s]);
     w.start_rename(p);
 }
-pub fn rename(w: &Rc<Win>, p: PathBuf, name: String) {
+/// With `shy`, what was marked meanwhile stays marked.
+pub fn rename(w: &Rc<Win>, p: PathBuf, name: String, shy: bool) {
     if p.file_name().is_some_and(|n| n.to_string_lossy() == name) || name.is_empty() {
         return;
     }
@@ -1011,6 +1012,7 @@ pub fn rename(w: &Rc<Win>, p: PathBuf, name: String) {
             w.follow(&p2, &to);
             tell_fitted(w, &std::mem::take(&mut *o.fitted.lock().unwrap()));
             w.select_in(to.parent().unwrap(), vec![to.clone()]);
+            w.all().iter().for_each(|t| t.shy.set(shy));
             w.files_changed();
         }
         Err(e) => complain(w, &vec![(p2.clone(), e)]),
