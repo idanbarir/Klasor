@@ -166,7 +166,7 @@ mod imp {
             if (y as f32) < vy + ROW {
                 return false;
             }
-            let row = c.sheet.rows.get((y as f32 / ROW) as usize - 1);
+            let row = ((y as f32 / ROW) as usize).checked_sub(1).and_then(|i| c.sheet.rows.get(i));
             let col = c.cols.iter().find(|(_, a, w)| (self.side(*a, *w)..self.side(*a, *w) + w).contains(&(x as f32)));
             // only what does not fit
             let Some(cell) = row.zip(col).and_then(|(r, c)| r.1.get(c.0)).filter(|x| x.text.contains('\n') || x.text.chars().count() as f32 * 7. > col.map_or(0., |c| c.2)) else { return false };

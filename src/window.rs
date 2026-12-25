@@ -605,6 +605,7 @@ impl Win {
             t.show(self);
             t.redraw();
         }
+        self.others_side();
         self.sync_actions();
         self.show_tab();
     }
@@ -657,6 +658,14 @@ impl Win {
     pub fn side_changed(self: &Rc<Self>) {
         sidebar::fill(self);
         self.draw_tabs();
+        self.others_side();
+    }
+    /// All windows have one sidebar.
+    fn others_side(self: &Rc<Self>) {
+        for w in crate::windows().iter().filter(|w| !Rc::ptr_eq(w, self)) {
+            sidebar::fill(w);
+            w.draw_tabs();
+        }
     }
     /// The width the user gave the sidebar, as far as the window has room.
     fn fit_side(&self) {

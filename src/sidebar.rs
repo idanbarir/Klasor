@@ -286,8 +286,8 @@ pub fn fill(w: &Rc<Win>) {
             }
         };
         if !matches!(s.id.as_deref(), Some("mounts" | "vaults" | "tags")) {
-            let win = w.clone();
-            on_click(&c, 3, move |g, _, x, y| context(&win, k, &g.widget().unwrap(), x, y));
+            let (win, s) = (w.clone(), s.clone());
+            on_click(&c, 3, move |g, _, x, y| context(&win, &s, k, &g.widget().unwrap(), x, y));
         }
         let d = gtk::DragSource::new();
         d.set_actions(gdk::DragAction::MOVE);
@@ -302,9 +302,10 @@ pub fn fill(w: &Rc<Win>) {
     glib::idle_add_local_once(move || adj.set_value(pos));
 }
 
-fn context(w: &Rc<Win>, k: usize, at: &gtk::Widget, x: f64, y: f64) {
+fn context(w: &Rc<Win>, was: &Side, k: usize, at: &gtk::Widget, x: f64, y: f64) {
     let side = config::get(|c| c.side.clone());
-    let s = &side[k];
+    // changed elsewhere: what would be done here would be done to another place
+    let Some(s) = side.get(k).filter(|s| *s == was) else { return fill(w) };
     let mut r = vec![];
     let head = s.heading.is_some();
     if let Some(p) = system::side_path(s) {
@@ -529,7 +530,7 @@ pub fn accept_drops(w: &Rc<Win>) {
         }
         // rebuilt once the drag is over: the dragged row is part of it
         let win = win.clone();
-        glib::idle_add_local_once(move || fill(&win));
+        glib::idle_add_local_once(move || win.side_changed());
         true
     });
     ui.side_scroll.add_controller(t);

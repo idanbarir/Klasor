@@ -17,9 +17,17 @@ pub const ATTR: &std::ffi::CStr = c"user.xdg.tags";
 /// What the file itself says; `None` if it says nothing.
 fn on_file(p: &Path) -> Option<Vec<String>> {
     let c = std::ffi::CString::new(p.as_os_str().as_bytes()).ok()?;
+    let get = |b: &mut Vec<u8>| {
+        // SAFETY: valid strings, and a buffer of the size that is told.
+        unsafe { libc::getxattr(c.as_ptr(), ATTR.as_ptr(), b.as_mut_ptr().cast(), b.len()) }
+    };
     let mut b = vec![0u8; 4096];
-    // SAFETY: valid strings, and a buffer of the size that is told.
-    let n = unsafe { libc::getxattr(c.as_ptr(), ATTR.as_ptr(), b.as_mut_ptr().cast(), b.len()) };
+    let mut n = get(&mut b);
+    if n < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ERANGE) {
+        // the most that Linux allows
+        b.resize(1 << 16, 0);
+        n = get(&mut b);
+    }
     b.truncate(usize::try_from(n).ok()?);
     Some(split(&String::from_utf8_lossy(&b)))
 }
@@ -211,6 +219,20 @@ mod tests {
     use super::*;
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()
+    }
+    #[test]
+    fn very_many_tags() {
+        // not every drive has room for so much
+        for d in ["/tmp", "/dev/shm", "."] {
+            let Ok(f) = tempfile::NamedTempFile::new_in(d) else { continue };
+            let all: Vec<String> = (0..900).map(|i| format!("tag {i}")).collect();
+            let (v, c) = (all.join(","), std::ffi::CString::new(f.path().as_os_str().as_bytes()).unwrap());
+            // SAFETY: valid strings, and the size of the text.
+            if unsafe { libc::setxattr(c.as_ptr(), ATTR.as_ptr(), v.as_ptr().cast(), v.len(), 0) } == 0 {
+                assert_eq!(on_file(f.path()), Some(all));
+                eprintln!("checked in {d}");
+            }
+        }
     }
     #[test]
     fn names_change_and_unknown_ones_stay() {

@@ -33,7 +33,7 @@ fn read(answer: &str) -> Option<String> {
         return None;
     }
     let to = l.take_while(|x| !x.trim().is_empty()).find_map(|x| x.split_once(':').filter(|h| h.0.trim().eq_ignore_ascii_case("location")))?.1.trim();
-    let v = to.split_once("/releases/tag/v")?.1;
+    let v = to.split_once("/releases/tag/v")?.1.split(['?', '#']).next()?;
     numbers(v).map(|_| v.to_string())
 }
 /// Asks for the latest version. Waits, so not for the thread of the window.
@@ -141,6 +141,7 @@ mod tests {
         let to = |l: &str| read(&format!("HTTP/1.1 302 Found\r\nServer: x\r\n{l}\r\n\r\nlocation: /releases/tag/v9.9.9\r\n"));
         assert_eq!(to("Location: https://github.com/a/b/releases/tag/v1.2.3").as_deref(), Some("1.2.3"));
         assert_eq!(to("location:https://github.com/a/b/releases/tag/v1.2.3").as_deref(), Some("1.2.3"));
+        assert_eq!(to("Location: https://github.com/a/b/releases/tag/v1.2.3?x=y").as_deref(), Some("1.2.3"));
         // no release yet, one with another name, and a page that is not there
         assert_eq!(to("Location: https://github.com/a/b/releases"), None);
         assert_eq!(to("Location: https://github.com/a/b/releases/tag/v1.2.3-rc1"), None);

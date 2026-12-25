@@ -500,7 +500,7 @@ impl Space {
     /// Into a folder; a file is marked in the folder it is in.
     fn enter(self: &Rc<Self>, way: &[usize]) {
         let Some(what) = self.what(way) else { return };
-        let (&last, dirs) = way.split_last().unwrap();
+        let Some((&last, dirs)) = way.split_last() else { return };
         let (dirs, mark) = if what == What::Dir { (way, None) } else { (dirs, Some(last)) };
         if dirs.is_empty() {
             return self.select(last);
