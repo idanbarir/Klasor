@@ -1588,7 +1588,7 @@ impl Win {
         }
         self.refresh();
     }
-    fn go_in(self: &Rc<Self>, t: &Rc<Tab>, p: &Path) {
+    pub fn go_in(self: &Rc<Self>, t: &Rc<Tab>, p: &Path) {
         if crate::server::wake(self, p) {
             return;
         }

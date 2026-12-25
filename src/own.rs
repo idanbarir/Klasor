@@ -67,7 +67,8 @@ struct Script {
 /// Every {word} becomes a variable, quoted to suit the place where it stands.
 fn script(run: &str) -> Script {
     let (mut body, mut new, mut each) = (String::new(), vec![], false);
-    // where we are: 'n' is plain text, '"' is inside quotes; brackets nest
+    // where we are: 'n' is plain text, '"' is inside quotes, '`' is a command
+    // within a command; brackets nest
     let mut at = vec!['n'];
     let mut single = false;
     let mut rest = run;
@@ -123,9 +124,13 @@ fn script(run: &str) -> Script {
                 at.push('n');
             }
             '(' if !quoted => at.push('n'),
-            ')' if !quoted && at.len() > 1 => {
+            ')' if at.last() == Some(&'n') && at.len() > 1 => {
                 at.pop();
             }
+            '`' if at.last() == Some(&'`') => {
+                at.pop();
+            }
+            '`' => at.push('`'),
             _ => {}
         }
     }
@@ -587,7 +592,7 @@ mod tests {
             let p = t.path().join(n);
             std::fs::write(&p, "").unwrap();
             let full = p.to_str().unwrap();
-            for run in ["printf %s {file}", "printf %s \"{file}\"", "printf %s '{file}'", "printf %s \"$(printf %s \"{file}\")\"", "printf %s \"$(printf %s {file})\"", "x={file}; printf %s \"$x\"", "(printf %s {file})", "printf %s {files}"] {
+            for run in ["printf %s {file}", "printf %s \"{file}\"", "printf %s '{file}'", "printf %s \"$(printf %s \"{file}\")\"", "printf %s \"$(printf %s {file})\"", "x={file}; printf %s \"$x\"", "(printf %s {file})", "printf %s {files}", "printf %s \"`printf %s {file}`\"", "printf %s \"`printf %s \"{file}\"`\"", "x=`printf %s {file}`; printf %s \"$x\"", "printf %s \"`printf %s '{file}'`\""] {
                 assert_eq!(out(run, &[p.clone()]), [full], "{run} {n}");
             }
             assert_eq!(out("printf %s \"<{name}>\" .{ext} {folder}", &[p.clone()]), [format!("<{}>.txt{}", n.strip_suffix(".txt").unwrap(), t.path().display())]);

@@ -521,6 +521,7 @@ pub fn lock(w: &Rc<Win>, at: &Path, then: impl Fn(&Rc<Win>) + 'static) {
         return w.toast(tr("busy"));
     }
     let Some(v) = open().into_iter().find(|o| o.at == at) else { return then(w) };
+    let shown: Vec<_> = w.all().into_iter().map(|t| (t.dir(), t)).filter(|x| x.0.starts_with(at)).collect();
     w.leave_to(at, &around(&v.src));
     let (w, at) = (w.clone(), at.to_path_buf());
     glib::spawn_future_local(async move {
@@ -544,6 +545,12 @@ pub fn lock(w: &Rc<Win>, at: &Path, then: impl Fn(&Rc<Win>) + 'static) {
                 then(&w)
             }
             Err(who) => {
+                // still open: back to where they were, whoever has not moved on
+                for (d, t) in &shown {
+                    if t.dir() == around(&v.src) {
+                        w.go_in(t, d);
+                    }
+                }
                 let why = if who.is_empty() { tr("vl_used").into() } else { trn("vl_used_by", who.join(", ")) };
                 let d = Dialog::ask(&w.window, &trn("vl_busy", format::isolate(&name(&v.src))), &why);
                 d.go(tr("close"), || {});
