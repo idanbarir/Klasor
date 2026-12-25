@@ -62,7 +62,7 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
         ("k:sh_wheel", "sh_zoom"),
         ("Ctrl+0", "sh_normal"),
         ("Ctrl+,", "settings"),
-        ("F1", "sh_this"),
+        ("F1", "s_guide"),
     ]),
     ("look", &[
         ("↑  ↓  ←  →", "sh_step"),

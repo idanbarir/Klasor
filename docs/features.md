@@ -9,7 +9,7 @@
 - Sorting with folders first or mixed in, and grouping by day or type
 - **Your own sidebar**: lists of folders with your names, colors and icons, placed anywhere, above or below the system folders. Every built-in place can be shown or hidden
 - **Recent files** in the sidebar, by day, from Klasor and other apps, with a way to their folders
-- **New file** from a blank (text, Word, Excel, PowerPoint, Markdown; right to left in Hebrew) or from your own templates folder
+- **New file** from a blank (text, Word, Excel, PowerPoint, Markdown) or from your own templates folder
 - **Two folders side by side** in any tab, with dragging, copying and moving between them; split tabs come back when Klasor opens again
 - **Compare two folders** and everything inside them: what is missing, what is newer, and copying it over in one click. A newer file is never replaced by an older one, and what is replaced goes to the trash
 - **Quick look** with Space: PDF, pictures, Word and OpenDocument texts, sheets (XLSX, ODS, CSV) as tables, the files in a ZIP or another archive, sound, video and plain text, without opening an app
@@ -26,17 +26,19 @@
 - Drives and servers with a button to remove them safely
 - **Merge folders** of the same name: what is new goes in, what is the same stays, and you decide about files that differ. All of it can be undone
 - **Paste a picture** from the clipboard as a file, such as a screenshot
-- Names that Windows drives refuse are changed on the way there, and you are told: `ת"ז.pdf` arrives as `ת״ז.pdf`
+- Names that Windows drives refuse are changed on the way there, and you are told
 - Drag and drop between folders, tabs, the path bar, the sidebar and other programs
 - Right-click any folder in the path bar: open it in a terminal, a new tab or the other side, or copy its path
 - Clear file icons that say what a file is, or the icons of the apps that open them
 - An information panel with previews, page and word counts, dimensions and lengths
-- Search in a folder and everything inside it, by name or **inside the files**: Word, OpenDocument, PDF, spreadsheets, slides, e-books and plain text. Vowel points, accents and letter case make no difference, and Quick look opens where the words are. Words that are nearly the same are listed apart, below: with a typo, or in full or defective Hebrew spelling (שולחן, שלחן)
+- Search in a folder and everything inside it, by name or **inside the files**: Word, OpenDocument, PDF, spreadsheets, slides, e-books and plain text. Vowel points, accents and letter case make no difference, and Quick look opens where the words are. Words that are nearly the same are listed apart, below: with a typo, or in another spelling
 - Open in the default app or another one, open in a terminal
-- English and Hebrew interface, fully right to left, and mixed-direction file names shown correctly
+- **Cloud folders** that are connected to the system work like any other, and can have the icon of the service. Files that are only in the cloud are not downloaded by a search or a comparison
+- A short tour on the first start, and a guide in Settings (F1)
+- Interface in English, Hebrew and Arabic, and file names of mixed direction shown correctly
 - Light and dark, five color schemes or one made from any color you pick, date formats, single or double click, and a right-click menu you can trim
 - A quiet note in the corner when a newer version is out. For that Klasor asks GitHub once a day which version is the newest, and sends nothing else; a switch in Settings, About turns it off
-- Shortcuts that also work while a Hebrew or Arabic keyboard layout is active
+- Shortcuts that also work while another keyboard layout is active
 
 ## Archives
 
@@ -66,7 +68,7 @@ They write only inside your home folder, and switching them off removes what the
 | Space | Quick look; arrows go to the next file |
 | Ctrl+Space, Shift+← → | In Quick look: play or pause, 10 seconds back or forward |
 | Ctrl+PageUp, Ctrl+PageDown | In Quick look: previous or next sheet |
-| F1 | All the shortcuts |
+| F1 | The guide |
 | Ctrl+F, Ctrl+Shift+F | Search by name, search inside files |
 | Ctrl+L | Type a path |
 | F3 | Two sides, or back to one |

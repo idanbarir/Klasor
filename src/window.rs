@@ -1006,6 +1006,9 @@ impl Win {
         for k in ["icons", "list", "details", "columns"] {
             let w = self.clone();
             let x = button(k, (slim == 0).then_some(tr(k)), tr(k), move || w.set_kind(k));
+            if k == "details" {
+                x.set_widget_name("tour-view");
+            }
             if v.view == k {
                 x.add_css_class("on");
             }
@@ -1015,6 +1018,7 @@ impl Win {
         if self.pick.is_none() {
             let w = self.clone();
             let x = button("split", None, &format!("{} (F3)", tr("split")), move || w.split());
+            x.set_widget_name("tour-split");
             if self.other().is_some() {
                 x.add_css_class("on");
             }
@@ -1031,7 +1035,9 @@ impl Win {
         }
         ui.act.append(&i);
         if self.pick.is_none() {
-            ui.act.append(&b("set", tr("settings"), "Ctrl+,", false, |w| dialogs::settings(w, "")));
+            let x = b("set", tr("settings"), "Ctrl+,", false, |w| dialogs::settings(w, ""));
+            x.set_widget_name("tour-settings");
+            ui.act.append(&x);
         }
         self.update_actions();
     }
@@ -1046,12 +1052,24 @@ impl Win {
                 Need::Any => n > 0,
                 Need::Paste => paste,
                 Need::Undo => {
+                    b.set_widget_name("tour-undo");
                     b.set_tooltip_text(Some(&format!("{} (Ctrl+Z)", work::undo_name(false))));
                     work::can_undo()
                 }
                 Need::Full => len > 0,
             });
         }
+    }
+    /// A part of the window that the tour points at, and what lies over all.
+    pub fn part(&self, name: &str) -> (Option<gtk::Widget>, gtk::Overlay) {
+        let ui = self.ui();
+        let w = match name {
+            "tabs" => Some(ui.tabs.clone().upcast()),
+            "side" => Some(ui.sidebar.clone().upcast()),
+            "search" => Some(ui.search.clone().upcast()),
+            _ => std::iter::successors(ui.act.first_child(), |x| x.next_sibling()).find(|x| x.widget_name() == format!("tour-{name}").as_str()),
+        };
+        (w.filter(|w: &gtk::Widget| w.is_mapped()), ui.over.clone())
     }
     pub fn in_trash(&self) -> bool {
         Ops::user().is_trash(&self.dir())
@@ -2134,7 +2152,7 @@ impl Win {
         }
         match key {
             K::F5 | K::F6 if shift && !typing => self.send(key == K::F5),
-            K::F1 if self.pick.is_none() => dialogs::settings(self, "s_keys"),
+            K::F1 if self.pick.is_none() => dialogs::settings(self, "s_guide"),
             K::F3 if shift && self.pick.is_none() => self.compare(),
             K::F3 if self.pick.is_none() => self.split(),
             K::Tab if in_files && !typing && self.other().is_some() => {

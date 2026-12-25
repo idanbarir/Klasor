@@ -39,6 +39,7 @@ mod tags;
 mod tab;
 mod tabrow;
 mod theme;
+mod tour;
 mod thumbs;
 mod ui;
 mod window;
@@ -151,6 +152,9 @@ fn show(app: &gtk::Application, v: Vec<(gio::File, Look)>) {
     }
     w.ensure_tab();
     w.window.present();
+    if !asked {
+        tour::offer(&w);
+    }
     servers.iter().for_each(|u| server::open(&w, u, None));
 }
 

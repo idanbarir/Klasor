@@ -1102,7 +1102,7 @@ fn access(w: &Rc<Win>, p: std::path::PathBuf, mode: u32, is_dir: bool) {
     d.window.present();
 }
 
-const SECTIONS: &[&str] = &["s_look", "s_files", "s_mouse", "s_menu", "s_own", "s_tags", "s_side", "s_apps", "s_keys", "s_about"];
+const SECTIONS: &[&str] = &["s_look", "s_files", "s_mouse", "s_menu", "s_own", "s_tags", "s_side", "s_apps", "s_guide", "s_keys", "s_about"];
 /// Actions of the right-click menu that can be switched off.
 pub const MENU: &[&str] = &["look", "run", "open_with", "open_tab", "open_side", "space", "terminal", "move_to", "copy_to", "extract", "compress", "lock_up", "vl_new", "tag", "pin", "copy_path", "delete_perm", "properties"];
 
@@ -1170,6 +1170,7 @@ impl Set {
             "s_own" => self.own(),
             "s_tags" => self.tags(),
             "s_apps" => self.apps(),
+            "s_guide" => self.guide(),
             "s_keys" => self.keys(),
             "s_about" => self.about(),
             _ => self.side(),
@@ -1311,8 +1312,12 @@ impl Set {
     }
     fn look(self: &Rc<Self>) {
         let c = config::get(|c| c.clone());
-        let langs: Vec<_> = i18n::LANGS.iter().enumerate().map(|(i, l)| (l.code, i18n::in_lang(i, "lang_name"))).collect();
+        let langs: Vec<_> = i18n::langs().iter().enumerate().map(|(i, l)| (l.code.as_str(), i18n::in_lang(i, "lang_name"))).collect();
         self.seg("s_lang", c.lang.clone(), &langs, |c, v| c.lang = v.into());
+        let r = css(hbox(8), "bt");
+        r.set_margin_top(6);
+        r.append(&self.web("l/languages", "s_translate", "/blob/main/docs/translating.md"));
+        self.body.append(&r);
         self.seg("s_mode", c.mode.clone(), &[("auto", tr("s_auto")), ("light", tr("s_light")), ("dark", tr("s_dark"))], |c, v| c.mode = v.into());
         self.heading(tr("s_palette"));
         let row = hbox(6);
@@ -1405,10 +1410,7 @@ impl Set {
         let r = css(hbox(8), "bt");
         r.set_margin_top(14);
         for (icon, t, path) in [("github", "ab_site", ""), ("", "ab_news", "/releases"), ("", "ab_report", "/issues")] {
-            let w = self.window.clone();
-            r.append(&button(icon, Some(tr(t)), "", move || {
-                gtk::UriLauncher::new(&format!("{}{path}", env!("CARGO_PKG_REPOSITORY"))).launch(Some(&w), gio::Cancellable::NONE, |_| ());
-            }));
+            r.append(&self.web(icon, t, path));
         }
         self.body.append(&r);
         let on = config::get(|c| c.news);
@@ -1440,6 +1442,40 @@ impl Set {
         r.append(&b);
         r.append(&said);
         self.body.append(&r);
+    }
+    /// A button to a page of Klasor's on GitHub.
+    fn web(&self, icon: &str, t: &str, path: &'static str) -> gtk::Button {
+        let w = self.window.clone();
+        button(icon, Some(tr(t)), "", move || {
+            gtk::UriLauncher::new(&format!("{}{path}", env!("CARGO_PKG_REPOSITORY"))).launch(Some(&w), gio::Cancellable::NONE, |_| ());
+        })
+    }
+    /// A short chapter on every part of Klasor, and the tour.
+    fn guide(self: &Rc<Self>) {
+        self.body.append(&css(wrap_label(tr("gd_what")), "dim"));
+        let r = css(hbox(8), "bt");
+        r.set_margin_top(10);
+        r.set_margin_bottom(14);
+        let s = self.clone();
+        r.append(&css(button("", Some(tr("gd_tour")), "", move || {
+            s.window.close();
+            crate::tour::start(&s.w);
+        }), "go"));
+        self.body.append(&r);
+        for (head, text) in i18n::guide() {
+            let x = css(gtk::Expander::new(None), "chapter");
+            x.set_label_widget(Some(&css(label(head), "bold")));
+            let v = vbox(8);
+            x.set_margin_bottom(9);
+            v.set_margin_top(6);
+            v.set_margin_bottom(6);
+            v.set_margin_start(18);
+            for t in text {
+                v.append(&wrap_label(&t));
+            }
+            x.set_child(Some(&v));
+            self.body.append(&x);
+        }
     }
     fn keys(self: &Rc<Self>) {
         for (head, keys) in crate::keys::SHORTCUTS {

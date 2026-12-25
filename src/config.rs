@@ -184,6 +184,8 @@ pub struct Config {
     pub search_near: bool,
     /// The info panel while a tab is split.
     pub split_info: bool,
+    /// Was the tour offered? Only a first use does not know.
+    pub knows_tour: bool,
     /// The recent files were added to a sidebar from before 0.9.
     pub knows_recent: bool,
     /// Files moved to another drive are read back before the original goes.
@@ -258,6 +260,7 @@ impl Default for Config {
             search_inside: false,
             search_near: true,
             knows_recent: false,
+            knows_tour: false,
             check_moves: true,
             servers: vec![],
             server_button: true,
@@ -394,7 +397,10 @@ fn file() -> PathBuf {
 }
 fn load() -> Config {
     let f = file();
-    let Ok(s) = std::fs::read_to_string(&f) else { return Config::default() };
+    let Ok(s) = std::fs::read_to_string(&f) else {
+        // the first use
+        return Config { lang: crate::i18n::of_system().into(), ..Config::default() };
+    };
     serde_json::from_str(&s).map(updated).unwrap_or_else(|e| {
         eprintln!("klasor: {} is damaged ({e}); keeping a copy and starting fresh", f.display());
         let _ = std::fs::copy(&f, f.with_extension("damaged.json"));
@@ -403,6 +409,7 @@ fn load() -> Config {
 }
 /// Settings of an older version get what is new, once.
 fn updated(mut c: Config) -> Config {
+    c.knows_tour = true;
     if !c.knows_recent {
         c.knows_recent = true;
         if !c.side.iter().any(|s| s.id.as_deref() == Some("recent")) {

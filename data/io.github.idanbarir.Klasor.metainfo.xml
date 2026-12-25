@@ -2,22 +2,26 @@
 <component type="desktop-application">
   <id>io.github.idanbarir.Klasor</id>
   <name>Klasor</name>
-  <summary>A clear, fast and familiar file manager</summary>
-  <summary xml:lang="he">מנהל קבצים ברור, מהיר ומוכר</summary>
+  <summary>A familiar file manager that is careful with your files</summary>
+  <summary xml:lang="he">מנהל קבצים מוכר, ששומר על הקבצים</summary>
+  <summary xml:lang="ar">مدير ملفات مألوف يحافظ على ملفاتك</summary>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>MIT</project_license>
   <developer id="io.github.idanbarir"><name>Idan Barir</name></developer>
   <description>
-    <p>Klasor is a file manager that needs no getting used to: tabs, four views, an information panel and a sidebar you arrange yourself, with your own lists, names and colors.</p>
-    <p xml:lang="he">Klasor הוא מנהל קבצים שלא צריך להתרגל אליו: לשוניות, ארבע תצוגות, לוח מידע וסרגל צד שמסדרים לבד, עם רשימות, שמות וצבעים משלכם.</p>
-    <p>Nothing is ever overwritten, everything can be undone, and system folders are protected.</p>
-    <p xml:lang="he">שום קובץ לא נדרס, כל פעולה אפשר לבטל, ותיקיות המערכת מוגנות.</p>
+    <p>Klasor makes managing files on Linux easy to settle into: everything is where you expect it, and does what you expect. Tabs, four views, two folders side by side, and a sidebar with your own lists, names, colors and icons.</p>
+    <p xml:lang="he">עם Klasor קל להתרגל לניהול קבצים בלינוקס: כל דבר נמצא במקום המוכר ועושה את מה שמצפים ממנו. לשוניות, ארבע תצוגות, שתי תיקיות זו לצד זו וסרגל צד עם רשימות, שמות, צבעים וסמלים לפי הטעם.</p>
+    <p xml:lang="ar">يسهّل Klasor التعوّد على إدارة الملفات في لينكس: كل شيء في مكانه المألوف ويعمل كما هو متوقع. تبويبات، وأربع طرق عرض، ومجلدان جنبًا إلى جنب، وشريط جانبي بقوائم وأسماء وألوان وأيقونات من اختيارك.</p>
+    <p>What you replace or delete waits in the trash, almost everything can be undone, and system folders are protected.</p>
+    <p xml:lang="he">מה שמוחלף או נמחק מחכה בסל האשפה, כמעט כל פעולה אפשר לבטל, ותיקיות המערכת מוגנות.</p>
+    <p xml:lang="ar">ينتظر ما يُستبدل أو يُحذف في سلة المهملات، ويمكن التراجع عن كل شيء تقريبًا، ومجلدات النظام محمية.</p>
   </description>
   <launchable type="desktop-id">io.github.idanbarir.Klasor.desktop</launchable>
   <url type="homepage">https://github.com/idanbarir/Klasor</url>
   <url type="bugtracker">https://github.com/idanbarir/Klasor/issues</url>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.19.0" date="2026-12-25"/>
     <release version="0.18.6" date="2026-12-25"/>
     <release version="0.18.5" date="2026-12-25"/>
     <release version="0.18.4" date="2026-12-25"/>

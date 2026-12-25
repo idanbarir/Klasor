@@ -1,0 +1,60 @@
+# Tabs and two sides
+Ctrl+T opens a tab and Ctrl+W closes it. Ctrl+Shift+T brings back one that was closed. Drag tabs to put them in order.
+
+F3 shows two folders side by side in one tab. Drag files between them, or press Shift+F5 to copy and Shift+F6 to move to the other side.
+
+# Views and columns
+The buttons at the end of the toolbar change between icons, list, details and columns. Ctrl and the mouse wheel make everything larger or smaller. Every folder remembers its own view.
+
+In Details, the button over the end of the table chooses which columns are shown. Drag a heading to move its column, and click it to sort.
+
+# Your own sidebar
+Drag a folder into the sidebar to keep it there. New list, at the bottom, makes a heading of your own. Drag a line to move it, and drag a heading to move its whole list.
+
+Right-click a line or a heading to change its name, color and icon. Settings, Sidebar shows or hides every built-in place.
+
+# Searching
+Type in the search field to find names in this folder and everything inside it. Choose Contents, or press Ctrl+Shift+F, to search in the text of PDF files, documents, spreadsheets, slides and e-books.
+
+Names with a small typo or another spelling are listed under Similar. Files that are only in the cloud are found by name, and are not downloaded for a search in their contents.
+
+# Quick look
+Mark a file and press Space. PDF files, documents, sheets, pictures, archives, sound and video are shown without opening another app. The arrows go to the next file, and Space closes.
+
+# Copying, moving and undoing
+When something of the same name is already there, you are asked: keep both, replace, or skip. What is replaced goes to the trash. Folders of one name can also be merged.
+
+Ctrl+Z takes back the last thing you did, and the button in the toolbar says what that is. Ctrl+Y does it again.
+
+# Deleting safely
+Delete moves files to the trash, and Restore, inside the trash, puts them back where they were. Shift+Delete deletes for good, after a question.
+
+Folders of the system cannot be changed. Sensitive ones, such as Documents or a synced cloud folder, ask first.
+
+# Renaming many files
+Mark several files and press F2. Replace text, add text, or give new names with a number or a date. All the new names are shown before anything changes.
+
+# Comparing two folders
+Open two sides with F3 and press Shift+F3. You see what is missing and what is newer on each side, and can copy it over. An older file never replaces a newer one.
+
+# What takes up space
+Right-click a folder and choose What takes up space. Every rectangle is a file or a folder, by its size. Click one to go inside.
+
+# Tags
+Press Ctrl+G to tag the marked files. Press a tag in the sidebar to see everything that has it, or type its name after a # in the search. Settings, Tags has names, colors and icons.
+
+# Archives, passwords and vaults
+A double click extracts an archive into a new folder. Look inside, in the right-click menu, shows it without extracting. Compress makes a new one.
+
+Lock with a password makes an encrypted ZIP, for sending files. A vault is a folder that is always encrypted on the disk and opens with a password. A forgotten password cannot be recovered.
+
+# Servers and cloud folders
+Connect to a server, at the bottom of the sidebar, opens shared folders and storage devices on the network, WebDAV, SFTP and FTP.
+
+A cloud service that keeps a folder on this computer works like any other folder. Drag it into the sidebar and give it the icon of the service.
+
+# Actions of your own
+Settings, Your own actions adds commands to the right-click menu. Ready-made ones convert pictures, save documents as PDF and join PDF files.
+
+# Klasor for the whole system
+Settings, Other apps can make Klasor open the folders of other programs, and choose files in it when they open and save. Switching it off puts everything back.

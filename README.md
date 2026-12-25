@@ -1,24 +1,28 @@
 # Klasor
 
-**A file manager for Linux that is careful with your files, and bends to the way you work.**
+**A file manager for Linux that feels familiar from the first minute, and is careful with your files.**
 
-[עברית](README.he.md) · [Everything it does](docs/features.md) · [Download](https://github.com/idanbarir/Klasor/releases)
+[Download](https://github.com/idanbarir/Klasor/releases) · [Everything it does](docs/features.md) · [Hebrew](README.he.md)
 
-Klasor needs no getting used to: tabs, a sidebar and a right-click menu are where you expect them. More is there when you want it, and out of the way when you do not. *Klasör* is Turkish for "folder".
+![The main window: lists of folders with their own colors and icons, tabs that carry them, and a preview at the side](docs/pictures/en/main.png)
 
-<!-- picture of the main window -->
+Moving to Linux, or from one desktop to another, should not mean learning to manage files all over again. In Klasor things are where you expect them, are called what you expect, and do what you expect. There is much more to it, and it stays out of the way until you want it.
 
 > **Young software.** Klasor is built to be careful, but keep a backup of what matters, as you should with any file manager.
 
 ## What it is about
 
-**Your files come first.** Nothing is overwritten: "Replace" puts the old file in the trash. Copying, moving, renaming, tags and permissions can be undone, and Undo says what it is about to take back. System folders are locked, and sensitive ones ask first.
+**Familiar and predictable.** Tabs, a sidebar, a path you can click or type, a right-click menu and the shortcuts you already know. A short tour is offered the first time, and a guide is always there in Settings.
 
-**Find what is inside.** Search by name or in the text of PDF, Word, OpenDocument, spreadsheets, slides and e-books. A small typo still finds the file. No index is built.
+**Your files come first.** "Replace" puts the old file in the trash. Copying, moving, renaming and deleting to the trash can be undone, and Undo says what it is about to take back. System folders are locked, and sensitive ones ask first.
 
-**At home from right to left.** The whole window turns around in Hebrew, names that mix Hebrew and English read correctly, and shortcuts work whichever keyboard layout is on. Search knows vowel points, final letters, and full and defective spelling.
+**Find what is inside.** Search by name, or in the text of PDF, Word, OpenDocument, spreadsheets, slides and e-books. A small typo still finds the file. No index is built.
 
-**Arranged by you.** Make lists of folders with your own names, colors and icons. Every built-in place in the sidebar can be hidden, the right-click menu can be trimmed, and you can add your own actions to it.
+**Arranged by you.** Lists of folders with your own names, colors and icons, which the tabs carry too. Five color schemes or any color you pick, light or dark. Every built-in place can be hidden, and the right-click menu can be trimmed or given actions of your own.
+
+| ![Pictures as large icons](docs/pictures/en/photos.png) | ![Two folders side by side, in the dark](docs/pictures/en/two.png) |
+|---|---|
+| ![What takes up space](docs/pictures/en/space.png) | ![Colors and languages](docs/pictures/en/settings.png) |
 
 ## Also in it
 
@@ -28,7 +32,9 @@ Klasor needs no getting used to: tabs, a sidebar and a right-click menu are wher
 - Rename many files at once, with every new name shown first
 - What takes up space, as a map you can step into
 - Tags, encrypted ZIP files, and encrypted folders with [gocryptfs](https://nuetzlich.net/gocryptfs/)
+- Cloud services that are connected to your system: their folders work like any other, can have the icon of the service, and files that are only in the cloud are not downloaded by a search
 - Servers: SMB, WebDAV, SFTP and FTP
+- English, Hebrew and Arabic, with full support for right-to-left languages
 
 [The full list, with all the shortcuts](docs/features.md)
 
@@ -59,7 +65,7 @@ cargo run --release
 
 ## Translating
 
-Each language is one file in [`locales`](locales). Copy `en.json`, translate the values, and add a line to `LANGS` in `src/i18n.rs`.
+You do not need to know programming. [How to translate Klasor](docs/translating.md) explains how to add a language or correct one, and try it at once.
 
 ## License
 
