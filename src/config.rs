@@ -62,6 +62,17 @@ impl Side {
     }
 }
 
+/// A server the user keeps in the sidebar. Its password is never here: the
+/// system's keyring has it, if the user asked for that.
+#[derive(Clone, Serialize, Deserialize, Default, PartialEq, Debug)]
+#[serde(default)]
+pub struct Server {
+    pub name: String,
+    pub uri: String,
+    /// Where its files were found the last time.
+    pub path: Option<PathBuf>,
+}
+
 pub const SIDE_WIDTH: i32 = 206;
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
@@ -119,6 +130,11 @@ pub struct Config {
     pub split_info: bool,
     /// The recent files were added to a sidebar from before 0.9.
     pub knows_recent: bool,
+    /// Files moved to another drive are read back before the original goes.
+    pub check_moves: bool,
+    pub servers: Vec<Server>,
+    /// The button that connects to a server, under the sidebar.
+    pub server_button: bool,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -165,6 +181,9 @@ impl Default for Config {
             split_info: false,
             search_inside: false,
             knows_recent: false,
+            check_moves: true,
+            servers: vec![],
+            server_button: true,
         }
     }
 }

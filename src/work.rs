@@ -25,9 +25,11 @@ pub struct Report {
     pub steps: Vec<Step>,
     pub bad: Bad,
 }
+/// What was done, and when it was finished.
+type Past = (Vec<Step>, std::time::SystemTime);
 thread_local! {
-    static UNDO: RefCell<Vec<Vec<Step>>> = const { RefCell::new(vec![]) };
-    static REDO: RefCell<Vec<Vec<Step>>> = const { RefCell::new(vec![]) };
+    static UNDO: RefCell<Vec<Past>> = const { RefCell::new(vec![]) };
+    static REDO: RefCell<Vec<Past>> = const { RefCell::new(vec![]) };
     static CUT: RefCell<HashSet<PathBuf>> = RefCell::default();
     static BUSY: RefCell<Vec<Arc<AtomicBool>>> = const { RefCell::new(vec![]) };
 }
@@ -49,7 +51,7 @@ pub fn stop_all() {
 fn remember(s: Vec<Step>) {
     if !s.is_empty() {
         UNDO.with_borrow_mut(|u| {
-            u.push(s);
+            u.push((s, std::time::SystemTime::now()));
             if u.len() > 100 {
                 u.remove(0);
             }
@@ -441,19 +443,23 @@ fn trash_now(w: &Rc<Win>, p: Vec<PathBuf>) {
             w.toast_undo(&trn("done_trash", name));
         }
         remember(r.steps);
-        let (none, bad): (Bad, Bad) = r.bad.into_iter().partition(|b| matches!(b.1, Fault::NoTrash));
-        if !bad.is_empty() {
-            complain(w, &bad);
-        }
-        let none: Vec<_> = none.into_iter().map(|b| b.0).collect();
-        if !none.is_empty() {
-            let d = Dialog::ask(&w.window, tr("no_trash"), &trn("no_trash_note", say(&none)));
-            d.go(tr("cancel"), || {});
-            let w = w.clone();
-            d.button(tr("delete_perm"), "bad", move || confirmed_delete(&w, none.clone()));
-            d.window.present();
-        }
+        or_for_good(w, r.bad);
     });
+}
+/// Tells what went wrong. What only lacked a trash can be deleted for good.
+fn or_for_good(w: &Rc<Win>, bad: Bad) {
+    let (none, bad): (Bad, Bad) = bad.into_iter().partition(|b| matches!(b.1, Fault::NoTrash));
+    if !bad.is_empty() {
+        complain(w, &bad);
+    }
+    let none: Vec<_> = none.into_iter().map(|b| b.0).collect();
+    if !none.is_empty() {
+        let d = Dialog::ask(&w.window, tr("no_trash"), &trn("no_trash_note", say(&none)));
+        d.go(tr("cancel"), || {});
+        let w = w.clone();
+        d.button(tr("delete_perm"), "bad", move || confirmed_delete(&w, none.clone()));
+        d.window.present();
+    }
 }
 pub fn delete(w: &Rc<Win>, p: Vec<PathBuf>) {
     if sealed(w, &p) {
@@ -559,7 +565,7 @@ pub fn transfer(w: &Rc<Win>, src: Vec<PathBuf>, dir: PathBuf, copy: bool) {
             return transfer_now(w, src, dir.clone(), copy, false);
         }
         let head = if clash.len() == 1 { trn("clash1", say(&clash)) } else { trn("clashes", clash.len()) };
-        let d = Dialog::ask(&w.window, &head, tr("clash_note"));
+        let d = Dialog::ask(&w.window, &head, tr(if Ops::user().has_trash(&dir) { "clash_note" } else { "clash_note_hard" }));
         let (a, s, t) = (w.clone(), src.clone(), dir.clone());
         d.go(tr("keep_both"), move || transfer_now(&a, s.clone(), t.clone(), copy, false));
         let (a, s, t) = (w.clone(), src.clone(), dir.clone());
@@ -587,41 +593,36 @@ pub struct Bring {
     pub into: PathBuf,
     pub replace: bool,
 }
-fn bring_in(o: &Ops, v: Vec<Bring>, copy: bool, j: &Job, r: &mut Report) {
+/// Goes on at once if what is replaced in these folders can go to a trash.
+/// Servers have none, so there the user is asked. `go` learns whether the old
+/// files are to be removed for good.
+fn old_goes(w: &Rc<Win>, dirs: &[PathBuf], go: impl Fn(&Rc<Win>, bool) + 'static) {
+    let o = Ops::user();
+    if dirs.iter().all(|d| o.has_trash(d)) {
+        return go(w, false);
+    }
+    let d = Dialog::ask(&w.window, tr("replace_hard"), tr("replace_hard_note"));
+    let a = w.clone();
+    d.go(tr("cancel"), || {});
+    d.button(tr("replace"), "bad", move || go(&a, true));
+    d.window.present();
+}
+fn bring_in(o: &Ops, v: Vec<Bring>, copy: bool, for_good: bool, j: &Job, r: &mut Report) {
     for Bring { from: x, into: dir, replace } in v {
         if j.stop.load(Ordering::Relaxed) {
             r.bad.push((x, Fault::Stopped));
             break;
         }
-        let there = x.file_name().map(|n| dir.join(n)).filter(|t| replace && ops::exists(t));
-        if let Some(t) = there {
-            // never replace a folder with something from inside it
-            if x.starts_with(&t) {
-                r.bad.push((x, Fault::Inside));
-                continue;
-            }
-            match o.trash(&t) {
-                Ok(s) => r.steps.push(s),
-                Err(e) => {
-                    r.bad.push((t, e));
-                    continue;
-                }
-            }
-        }
-        match if copy { o.copy(&x, &dir, j) } else { o.move_to(&x, &dir, j) } {
-            Ok(s) => r.steps.push(s),
-            Err(e) => {
-                let stopped = matches!(e, Fault::Stopped);
-                // the old file must not end up in the trash for nothing
-                if replace && matches!(r.steps.last(), Some(Step::Trashed { from, .. }) if from.file_name() == x.file_name()) {
-                    let s = r.steps.pop().unwrap();
-                    let calm = AtomicBool::new(false);
-                    r.bad.extend(o.undo(&[s], &Job { stop: &calm, bytes: &|_| {} }).1);
-                }
-                r.bad.push((x, e));
-                if stopped {
-                    break;
-                }
+        let res = if replace && x.file_name().is_some_and(|n| ops::exists(&dir.join(n))) {
+            o.replace(&x, &dir, copy, for_good && !o.has_trash(&dir), &mut r.steps, j)
+        } else {
+            if copy { o.copy(&x, &dir, j) } else { o.move_to(&x, &dir, j) }.map(|s| r.steps.push(s))
+        };
+        if let Err(e) = res {
+            let stopped = matches!(e, Fault::Stopped);
+            r.bad.push((x, e));
+            if stopped {
+                break;
             }
         }
     }
@@ -631,14 +632,19 @@ fn bring_in(o: &Ops, v: Vec<Bring>, copy: bool, j: &Job, r: &mut Report) {
 pub fn bring(w: &Rc<Win>, at: &gtk::Box, v: Vec<Bring>, name: &str) {
     let old: Vec<PathBuf> = v.iter().filter(|b| b.replace).filter_map(|b| Some(b.into.join(b.from.file_name()?))).collect();
     let (v, at, name) = (Cell::new(v), at.clone(), name.to_string());
+    let v = Rc::new(v);
+    let mut dirs: Vec<PathBuf> = old.iter().filter_map(|p| Some(p.parent()?.into())).collect();
+    dirs.dedup();
     careful(w, &old, move |w| {
+    let (v, at, name) = (v.clone(), at.clone(), name.clone());
+    old_goes(w, &dirs, move |w, for_good| {
         let (v, name) = (v.take(), name.clone());
         let from: Vec<PathBuf> = v.iter().map(|b| b.from.clone()).collect();
         run_at(w, &at, trn("work_copy", say(&from)), move |stop| from.iter().map(|p| ops::weigh(p, stop)).sum(), move |o, j, total| {
             let mut r = Report::default();
             match v.first().map(|b| b.into.clone()) {
                 Some(d) if total > 0 && ops::free_space(&d).is_some_and(|f| f < total) => r.bad.push((d, Fault::NoSpace)),
-                _ => bring_in(o, v, true, j, &mut r),
+                _ => bring_in(o, v, true, for_good, j, &mut r),
             }
             r
         }, move |w, r| {
@@ -649,22 +655,31 @@ pub fn bring(w: &Rc<Win>, at: &gtk::Box, v: Vec<Bring>, name: &str) {
             complain(w, &r.bad);
         });
     });
+    });
 }
 fn transfer_now(w: &Rc<Win>, src: Vec<PathBuf>, dir: PathBuf, copy: bool, replace: bool) {
+    if replace {
+        return old_goes(w, &[dir.clone()], move |w, hard| transfer_go(w, src.clone(), dir.clone(), copy, true, hard));
+    }
+    transfer_go(w, src, dir, copy, false, false)
+}
+fn transfer_go(w: &Rc<Win>, src: Vec<PathBuf>, dir: PathBuf, copy: bool, replace: bool, for_good: bool) {
     let title = trn(if copy { "work_copy" } else { "work_move" }, say(&src));
     let (s2, d2) = (src.clone(), dir.clone());
     let to = dir.clone();
+    // a moved file is read a second time, and the line shows that too
+    let times = if !copy && config::get(|c| c.check_moves) { 2 } else { 1 };
     run(w, title, move |stop| {
         // a move on the same drive is instant: nothing to measure
-        s2.iter().filter(|p| copy || !ops::same_drive(p, &d2)).map(|p| ops::weigh(p, stop)).sum()
+        s2.iter().filter(|p| copy || !ops::same_drive(p, &d2)).map(|p| ops::weigh(p, stop)).sum::<u64>() * times
     }, move |o, j, total| {
         let mut r = Report::default();
-        if total > 0 && ops::free_space(&dir).is_some_and(|f| f < total) {
+        if total > 0 && ops::free_space(&dir).is_some_and(|f| f < total / times) {
             r.bad.push((dir, Fault::NoSpace));
             return r;
         }
         let all = src.into_iter().map(|from| Bring { replace: replace && from.parent() != Some(&dir), into: dir.clone(), from }).collect();
-        bring_in(o, all, copy, j, &mut r);
+        bring_in(o, all, copy, for_good, j, &mut r);
         r
     }, move |w, r| {
         let new: Vec<PathBuf> = r.steps.iter().filter_map(|s| match s { Step::Made { path } => Some(path), Step::Moved { to, .. } => Some(to), _ => None }).cloned().collect();
@@ -769,9 +784,9 @@ pub fn rename(w: &Rc<Win>, p: PathBuf, name: String) {
             let Step::Moved { to, .. } = &s else { return };
             let to = to.clone();
             // a new folder and its first name are undone together
-            let fresh = UNDO.with_borrow(|u| matches!(u.last().map(|l| &l[..]), Some([Step::Made { path }]) if *path == p2));
+            let fresh = UNDO.with_borrow(|u| matches!(u.last().map(|l| &l.0[..]), Some([Step::Made { path }]) if *path == p2));
             if fresh {
-                UNDO.with_borrow_mut(|u| *u.last_mut().unwrap() = vec![Step::Made { path: to.clone() }]);
+                UNDO.with_borrow_mut(|u| u.last_mut().unwrap().0 = vec![Step::Made { path: to.clone() }]);
                 w.toast(tr(if to.is_dir() { "done_folder" } else { "done_file" }));
             } else {
                 remember(vec![s]);
@@ -820,7 +835,35 @@ fn back(w: &Rc<Win>, redo: bool) {
         return w.toast(tr("busy"));
     }
     let from = if redo { &REDO } else { &UNDO };
-    let Some(s) = from.with_borrow_mut(|u| u.pop()) else { return };
+    let Some((s, when)) = from.with_borrow_mut(|u| u.pop()) else { return };
+    let made: Vec<PathBuf> = s.iter().filter_map(|s| match s { Step::Made { path } => Some(path.clone()), _ => None }).collect();
+    let w = w.clone();
+    glib::spawn_future_local(async move {
+        // what was worked on since is not taken away without a word
+        let worked = crate::pool::run(move || made.into_iter().filter(|p| ops::touched(p, when)).collect::<Vec<_>>()).await.unwrap_or_default();
+        if worked.is_empty() {
+            return back_now(&w, s, redo);
+        }
+        let d = Dialog::ask(&w.window, tr("undo_worked"), &trn("undo_worked_note", say(&worked)));
+        let s = Rc::new(RefCell::new(Some(s)));
+        let (a, b) = (w.clone(), s.clone());
+        d.go(tr("undo_keep"), || {});
+        d.button(tr("undo_anyway"), "", move || if let Some(s) = b.take() { back_now(&a, s, redo) });
+        d.window.connect_close_request(move |_| {
+            let s = s.clone();
+            // after the button that closed it has had its say
+            glib::idle_add_local_once(move || {
+            // thought better of it: it can still be undone later
+            if let Some(s) = s.take() {
+                (if redo { &REDO } else { &UNDO }).with_borrow_mut(|u| u.push((s, when)));
+            }
+            });
+            glib::Propagation::Proceed
+        });
+        d.window.present();
+    });
+}
+fn back_now(w: &Rc<Win>, s: Vec<Step>, redo: bool) {
     let dir = w.dir();
     run(w, tr("work_other").into(), |_| 0, move |o, j, _| {
         let (steps, bad) = o.undo(&s, j);
@@ -832,9 +875,9 @@ fn back(w: &Rc<Win>, redo: bool) {
         }
         if !r.steps.is_empty() {
             w.toast(tr(if redo { "redone" } else { "undone" }));
-            (if redo { &UNDO } else { &REDO }).with_borrow_mut(|u| u.push(r.steps));
+            (if redo { &UNDO } else { &REDO }).with_borrow_mut(|u| u.push((r.steps, std::time::SystemTime::now())));
         }
-        complain(w, &r.bad);
+        or_for_good(w, r.bad);
     });
 }
 pub fn undo(w: &Rc<Win>) {

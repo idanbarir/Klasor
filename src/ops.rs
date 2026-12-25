@@ -3,12 +3,12 @@
 //! The rules this module keeps:
 //! * System folders and the home folder itself are never changed (`risk`).
 //! * Nothing is ever overwritten. Every file arrives under a free name with a
-//!   rename that fails if the name is taken. "Replace" first puts the old file
-//!   in the trash.
+//!   rename that fails if the name is taken. "Replace" puts the old file in the
+//!   trash, once the new one lies complete beside it.
 //! * A file is copied under a temporary name and renamed when complete, so an
 //!   interrupted copy never looks like a finished one.
 //! * Moving to another drive removes the original only after the whole copy is
-//!   written to the disk and compared.
+//!   written to the disk, read back and compared.
 //! * Every change is recorded as a `Step`, and undoing never destroys data:
 //!   what undo takes away goes to the trash.
 
@@ -16,7 +16,8 @@ use crate::pack;
 use gtk::glib;
 use std::ffi::{CString, OsStr, OsString};
 use std::fs::{self, File, Metadata};
-use std::io::{self, ErrorKind, Write};
+use std::io::{self, ErrorKind, Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -88,6 +89,8 @@ pub struct Ops {
     /// Documents, Pictures and the like.
     standard: Vec<PathBuf>,
     system: &'static [&'static str],
+    /// Read a moved file back and compare it before the original goes.
+    pub check: bool,
 }
 
 pub fn exists(p: &Path) -> bool {
@@ -184,6 +187,64 @@ pub fn weigh(p: &Path, stop: &AtomicBool) -> u64 {
 fn census(p: &Path) -> usize {
     let inside = p.symlink_metadata().is_ok_and(|m| m.is_dir());
     1 + if inside { fs::read_dir(p).into_iter().flatten().flatten().map(|e| census(&e.path())).sum() } else { 0 }
+}
+/// Do two files, or two folders with all that is in them, hold the same?
+/// Files are read from the drive itself where the system allows it, not from
+/// what it still remembers of writing them.
+fn alike(a: &Path, b: &Path, job: &Job) -> Res<bool> {
+    job.check()?;
+    let (m, n) = (a.symlink_metadata()?, b.symlink_metadata()?);
+    if m.file_type() != n.file_type() {
+        return Ok(false);
+    }
+    if m.is_symlink() {
+        return Ok(fs::read_link(a)? == fs::read_link(b)?);
+    }
+    if m.is_dir() {
+        for e in fs::read_dir(a)? {
+            let e = e?;
+            if !alike(&e.path(), &b.join(e.file_name()), job)? {
+                return Ok(false);
+            }
+        }
+        return Ok(true);
+    }
+    let (mut a, mut b) = (File::open(a)?, File::open(b)?);
+    // SAFETY: a hint about an open file; a refusal changes nothing.
+    unsafe { libc::posix_fadvise(b.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
+    let (mut x, mut y) = (vec![0; 1 << 20], vec![0; 1 << 20]);
+    loop {
+        job.check()?;
+        let n = a.read(&mut x)?;
+        if n == 0 {
+            return Ok(b.read(&mut y)? == 0);
+        }
+        match b.read_exact(&mut y[..n]) {
+            Err(e) if e.kind() == ErrorKind::UnexpectedEof => return Ok(false),
+            r => r?,
+        }
+        if x[..n] != y[..n] {
+            return Ok(false);
+        }
+        (job.bytes)(n as u64);
+    }
+}
+/// Was anything written in here after `since`? Copies keep the times of their
+/// originals, so this tells what was edited or added later.
+pub fn touched(p: &Path, since: std::time::SystemTime) -> bool {
+    let mut todo = vec![p.to_path_buf()];
+    let mut n = 0;
+    while let Some(p) = todo.pop() {
+        let Ok(m) = p.symlink_metadata() else { continue };
+        n += 1;
+        if m.modified().is_ok_and(|t| t > since) {
+            return true;
+        }
+        if m.is_dir() && n < 50_000 {
+            todo.extend(fs::read_dir(&p).into_iter().flatten().flatten().map(|e| e.path()));
+        }
+    }
+    false
 }
 pub fn free_space(p: &Path) -> Option<u64> {
     let c = cstr(p).ok()?;
@@ -304,11 +365,11 @@ const SYSTEM: &[&str] = &["/bin", "/boot", "/dev", "/etc", "/lib", "/lib32", "/l
 
 impl Ops {
     pub fn new(home: PathBuf, trash: PathBuf, standard: Vec<PathBuf>) -> Ops {
-        Ops { home, trash, standard, system: SYSTEM }
+        Ops { home, trash, standard, system: SYSTEM, check: true }
     }
     pub fn user() -> Ops {
         let std = ["desktop", "documents", "downloads", "pictures", "music", "videos"].iter().filter_map(|p| crate::system::special(p)).collect();
-        Ops::new(glib::home_dir(), glib::user_data_dir().join("Trash"), std)
+        Ops { check: crate::config::get(|c| c.check_moves), ..Ops::new(glib::home_dir(), glib::user_data_dir().join("Trash"), std) }
     }
 
     /// How dangerous it is to rename, move or delete `p`. Only looks at the path.
@@ -322,9 +383,10 @@ impl Ops {
         if !p.starts_with(&self.home) && self.system.iter().any(|s| p.starts_with(s)) {
             return Risk::Never;
         }
-        // a connected drive itself: /media/user/DISK, /run/media/user/DISK
+        // a connected drive or server itself: /media/user/DISK, /run/media/user/DISK,
+        // /run/user/1000/gvfs/SERVER
         let mount = |base: &str, n: usize| p.starts_with(base) && depth <= n;
-        if mount("/media", 4) || mount("/run", 5) || mount("/mnt", 3) {
+        if mount("/media", 4) || mount("/run", 5) || mount("/mnt", 3) || p.parent().is_some_and(|d| d.file_name() == Some(OsStr::new("gvfs"))) {
             return Risk::Never;
         }
         if self.standard.contains(&p) {
@@ -508,15 +570,83 @@ impl Ops {
         }
         // another drive: copy, make sure, then remove the original
         let tmp = self.copy_temp(from, dir, job, true)?;
-        let never = AtomicBool::new(false);
-        if weigh(from, &never) != weigh(&tmp, &never) || census(from) != census(&tmp) {
-            self.drop_temp(&tmp);
-            return Err(io::Error::other("the files changed while they were being moved").into());
-        }
+        self.sure(from, &tmp, job).inspect_err(|_| self.drop_temp(&tmp))?;
         let to = placed(dir, name, is_dir, |p| rename_new(&tmp, p)).inspect_err(|_| self.drop_temp(&tmp))?;
         // if this fails both exist, which is safe, and the error says so
         self.wipe(from)?;
         Ok(Step::Moved { from: from.into(), to })
+    }
+    /// Fails unless the copy is all that the original is.
+    fn sure(&self, from: &Path, copy: &Path, job: &Job) -> Res<()> {
+        let never = AtomicBool::new(false);
+        let same = weigh(from, &never) == weigh(copy, &never) && census(from) == census(copy) && (!self.check || alike(from, copy, job)?);
+        if same { Ok(()) } else { Err(io::Error::other("the copy is not the same as the original, which stays where it is").into()) }
+    }
+    /// Can what lies in this folder go to a trash?
+    pub fn has_trash(&self, dir: &Path) -> bool {
+        self.trash_for(&dir.join("x")).is_ok()
+    }
+    /// Brings `from` into `dir` in place of what has its name there. The old
+    /// one leaves only when the new one is complete: to the trash, or, with
+    /// `for_good`, away. What was done is added to `steps`, also when a later
+    /// part of it fails.
+    pub fn replace(&self, from: &Path, dir: &Path, copy: bool, for_good: bool, steps: &mut Vec<Step>, job: &Job) -> Res<()> {
+        self.guard(from, dir)?;
+        let name = file_name(from)?;
+        let t = dir.join(name);
+        self.allow(&t)?;
+        if !copy {
+            self.allow(from)?;
+        }
+        // never replace a folder with something from inside it, nor a file with itself
+        if real(from).starts_with(real(&t)) {
+            return Err(Fault::Inside);
+        }
+        if !for_good {
+            // known before a long copy, not after it
+            self.trash_for(&t)?;
+        }
+        let is_dir = from.symlink_metadata()?.is_dir();
+        // The old one steps aside for as long as `put` takes, and comes back
+        // if that fails.
+        let old = temp_name(dir);
+        let swap = |new: &Path, steps: &mut Vec<Step>| -> Res<PathBuf> {
+            let gone = if for_good { rename_new(&t, &old).map(|_| None)? } else { Some(self.trash(&t)?) };
+            match placed(dir, name, is_dir, |p| rename_new(new, p)) {
+                Ok(to) => {
+                    match gone {
+                        Some(s) => steps.push(s),
+                        None => self.drop_temp(&old),
+                    }
+                    Ok(to)
+                }
+                Err(e) => {
+                    match gone {
+                        Some(s) => drop(self.undo(&[s], &Job { stop: &AtomicBool::new(false), bytes: &|_| {} })),
+                        None => drop(rename_new(&old, &t)),
+                    }
+                    Err(e.into())
+                }
+            }
+        };
+        if !copy && same_drive(from, dir) {
+            // instant, so nothing needs to be made ready first
+            match swap(from, steps) {
+                Err(Fault::Io(e)) if e.raw_os_error() == Some(libc::EXDEV) => {}
+                r => return r.map(|to| steps.push(Step::Moved { from: from.into(), to })),
+            }
+        }
+        let new = self.copy_temp(from, dir, job, true)?;
+        let ready = || if copy { Ok(()) } else { self.sure(from, &new, job) };
+        let to = ready().and_then(|_| swap(&new, steps)).inspect_err(|_| self.drop_temp(&new))?;
+        if copy {
+            steps.push(Step::Made { path: to });
+        } else {
+            // if this fails both exist, which is safe, and the error says so
+            self.wipe(from)?;
+            steps.push(Step::Moved { from: from.into(), to });
+        }
+        Ok(())
     }
     /// Deletes for good.
     pub fn delete(&self, p: &Path) -> Res<()> {
@@ -1000,6 +1130,63 @@ mod tests {
         assert_eq!(fs::read_to_string(t.p("dst/תיקייה/x")).unwrap(), "mine");
         t.o.undo(&redo, &go());
         assert!(!exists(&src));
+    }
+    #[test]
+    fn replacing() {
+        let t = T::new();
+        let new = t.put("a/x.txt", "new");
+        let old = t.put("b/x.txt", "old");
+        let b = t.p("b");
+        let names = |d: &Path| fs::read_dir(d).unwrap().count();
+        // a copy: the old one is in the trash, and undo brings it back
+        let mut s = vec![];
+        t.o.replace(&new, &b, true, false, &mut s, &go()).unwrap();
+        assert_eq!((fs::read_to_string(&old).unwrap().as_str(), names(&b), t.notes()), ("new", 1, 1));
+        assert!(matches!(&s[..], [Step::Trashed { .. }, Step::Made { .. }]));
+        assert!(t.o.undo(&s, &go()).1.is_empty());
+        assert_eq!((fs::read_to_string(&old).unwrap().as_str(), names(&b)), ("old", 1));
+        // stopped halfway: the old one never moved
+        let stop = AtomicBool::new(true);
+        let mut s = vec![];
+        assert!(matches!(t.o.replace(&new, &b, true, false, &mut s, &Job { stop: &stop, bytes: &|_| {} }), Err(Fault::Stopped)));
+        assert_eq!((fs::read_to_string(&old).unwrap().as_str(), names(&b), s.len()), ("old", 1, 0));
+        // without a trash
+        t.o.replace(&new, &b, true, true, &mut s, &go()).unwrap();
+        assert_eq!((fs::read_to_string(&old).unwrap().as_str(), names(&b), s.len()), ("new", 1, 1));
+        // a move
+        fs::write(&new, "newer").unwrap();
+        let mut s = vec![];
+        t.o.replace(&new, &b, false, false, &mut s, &go()).unwrap();
+        assert!(!new.exists() && fs::read_to_string(&old).unwrap() == "newer" && names(&b) == 1);
+        assert!(t.o.undo(&s, &go()).1.is_empty());
+        assert_eq!((fs::read_to_string(&old).unwrap().as_str(), fs::read_to_string(&new).unwrap().as_str()), ("new", "newer"));
+        // never a folder with what it holds
+        t.put("c/c/f", "deep");
+        assert!(matches!(t.o.replace(&t.p("c/c"), &t.w(), false, false, &mut s, &go()), Err(Fault::Inside)));
+        assert!(t.p("c/c/f").exists());
+    }
+    #[test]
+    fn told_apart() {
+        let t = T::new();
+        let a = sample(&t);
+        let s = t.o.copy(&a, &t.dir("to"), &go()).unwrap();
+        let b = at(&s).to_path_buf();
+        assert!(alike(&a, &b, &go()).unwrap());
+        let then = std::time::SystemTime::now();
+        assert!(!touched(&b, then));
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        // the same length, so sizes alone would not tell
+        fs::write(b.join("פרק 1.docx"), "ONE").unwrap();
+        assert!(!alike(&a, &b, &go()).unwrap());
+        assert!(touched(&b, then));
+    }
+    #[test]
+    fn servers_themselves_are_safe() {
+        let t = T::new();
+        let s = Path::new("/run/user/1000/gvfs/smb-share:server=nas,share=files");
+        assert_eq!(t.o.risk(s), Risk::Never);
+        assert_eq!(t.o.risk(&s.join("a")), Risk::Normal);
+        assert!(!t.o.has_trash(s));
     }
     #[test]
     fn move_between_drives() {

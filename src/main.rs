@@ -19,6 +19,7 @@ mod names;
 mod ops;
 mod pdf;
 mod scan;
+mod server;
 mod space;
 mod pack;
 mod pick;
@@ -85,16 +86,20 @@ enum Look {
 /// Folders asked for while Klasor is running open as tabs of its window.
 fn show(app: &gtk::Application, v: Vec<(gio::File, Look)>) {
     let asked = !v.is_empty();
+    let mut servers = vec![];
     let v: Vec<_> = v.into_iter().filter_map(|(f, l)| match f.path() {
         Some(p) => Some((p, l)),
         None if f.uri_scheme().as_deref() == Some("trash") => system::special("trash").map(|p| (p, Look::Open)),
-        // phones, and servers that are not mounted: not yet for Klasor
         None => {
-            system::hand_over(&f.uri());
+            match server::address(&f.uri(), "smb", "") {
+                Some(u) => servers.push(u),
+                // phones that are not mounted: not yet for Klasor
+                None => system::hand_over(&f.uri()),
+            }
             None
         }
     }).collect();
-    if asked && v.is_empty() {
+    if asked && v.is_empty() && servers.is_empty() {
         return;
     }
     let have = WINS.with_borrow_mut(|w| {
@@ -127,6 +132,7 @@ fn show(app: &gtk::Application, v: Vec<(gio::File, Look)>) {
     }
     w.ensure_tab();
     w.window.present();
+    servers.iter().for_each(|u| server::open(&w, u, None));
 }
 
 #[cfg(test)]

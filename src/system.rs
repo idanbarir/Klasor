@@ -101,6 +101,9 @@ pub fn title(p: &Path) -> String {
     if let Some(id) = place_of(p) {
         return tr(id).into();
     }
+    if let Some(s) = crate::config::get(|c| c.servers.iter().find(|s| s.path.as_deref() == Some(p)).map(|s| s.name.clone())) {
+        return s;
+    }
     if let Some(m) = mounts().into_iter().find(|m| m.path == p) {
         return m.name;
     }
@@ -110,13 +113,16 @@ pub fn icon_of(p: &Path) -> &'static str {
     if p.file_name().is_some_and(|n| crate::pack::is_archive(&n.to_string_lossy())) && p.is_file() {
         return "box";
     }
+    if crate::config::get(|c| c.servers.iter().any(|s| s.path.as_deref() == Some(p))) {
+        return "net";
+    }
     place_of(p).unwrap_or_else(|| mounts().iter().find(|m| m.path == p).map_or("folder", |m| m.icon))
 }
 pub fn side_path(s: &Side) -> Option<PathBuf> {
     s.path.clone().or_else(|| special(s.id.as_deref()?))
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, Debug)]
 pub struct Mount {
     pub name: String,
     pub path: PathBuf,
@@ -137,11 +143,40 @@ pub fn mounts() -> Vec<Mount> {
             .collect()
     })
 }
+/// A path as people read it: a folder on a server begins with the name of the
+/// server, not with where the system happens to show it.
+pub fn shown(p: &Path) -> String {
+    if !is_far(p) {
+        return crate::format::ltr(&p.to_string_lossy());
+    }
+    if p.file_name().is_some_and(|n| n == "gvfs") {
+        return String::new();
+    }
+    match mounts().into_iter().find_map(|m| Some((title(&m.path), p.strip_prefix(&m.path).ok()?.to_path_buf()))) {
+        Some((n, rest)) if rest.as_os_str().is_empty() => crate::format::ltr(&n),
+        Some((n, rest)) => crate::format::ltr(&format!("{n}/{}", rest.to_string_lossy())),
+        None => crate::format::ltr(&p.to_string_lossy()),
+    }
+}
+/// Is it on a server, where looking at everything takes long?
+pub fn is_far(p: &Path) -> bool {
+    p.components().any(|c| c.as_os_str() == "gvfs")
+}
+/// Drives that are plugged in but not opened yet.
+pub fn volumes() -> Vec<gio::Volume> {
+    MON.with(|m| m.volumes().into_iter().filter(|v| v.can_mount() && v.get_mount().is_none()).collect())
+}
+pub fn mount_at(p: &Path) -> Option<gio::Mount> {
+    MON.with(|m| m.mounts().into_iter().find(|m| m.root().path().as_deref() == Some(p)))
+}
 pub fn watch_mounts(f: impl Fn() + Clone + 'static) {
     MON.with(|m| {
         let (a, b) = (f.clone(), f.clone());
         m.connect_mount_added(move |_, _| a());
         m.connect_mount_removed(move |_, _| b());
+        let (c, d) = (f.clone(), f.clone());
+        m.connect_volume_added(move |_, _| c());
+        m.connect_volume_removed(move |_, _| d());
         m.connect_mount_changed(move |_, _| f());
     });
 }

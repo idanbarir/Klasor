@@ -23,6 +23,8 @@ Klasor is meant to need no getting used to: if you have ever used a file manager
 - **Rename many files at once**: replace text, add text or a date, or number them, with every new name shown before anything happens
 - **What takes up space**: any folder or drive as rectangles by size that you can step into, beside a list from the largest to the smallest
 - New folder, copy, cut, paste, move, rename (click a selected name, or F2), trash and restore, all with **undo and redo**
+- **Servers**: Windows shares and storage devices (SMB), WebDAV, SFTP and FTP open as folders and stay in the sidebar, connected in one click. Passwords go to the system's keyring only
+- Drives and servers with a button to remove them safely
 - Drag and drop between folders, tabs, the path bar, the sidebar and other programs
 - Right-click any folder in the path bar: open it in a terminal, a new tab or the other side, or copy its path
 - Clear file icons that say what a file is, or the icons of the apps that open them
@@ -35,24 +37,25 @@ Klasor is meant to need no getting used to: if you have ever used a file manager
 
 ## How it treats your files
 
-- Nothing is ever overwritten. "Replace" puts the old file in the trash first.
+- Nothing is ever overwritten. "Replace" puts the old file in the trash, and only when the new one has arrived complete. Where there is no trash, as on servers, it asks.
 - An interrupted copy leaves no half-finished file behind.
-- Moving to another drive removes the original only after the copy is complete and checked.
+- Moving to another drive removes the original only after the copy was read back and found the same.
 - System folders, whole drives and your home folder cannot be renamed, moved or deleted.
 - Sensitive folders (Documents, settings, keys, synced cloud folders) ask first, and deleting them for good means typing their name.
-- Undo never destroys anything: what it takes away goes to the trash.
+- Undo never destroys anything: what it takes away goes to the trash, and it asks before taking away what was changed since.
 
 All of this lives in [`src/ops.rs`](src/ops.rs), with its tests.
 
 ## Next
 
-Connecting to servers (SMB, WebDAV, SFTP).
+A richer quick look (sheets, sound, video, photo details), then your own actions in the right-click menu, and tags.
 
 ## Install
 
 Needs GTK 4.14 or newer: Ubuntu 24.04, Zorin OS 18, Linux Mint 22, Debian 13, or later.
 Download `klasor_…_amd64.deb` from the [Releases](https://github.com/idanbarir/Klasor/releases) page and open it, or run
 `sudo apt install ./klasor_*_amd64.deb` in the folder it is in.
+Servers need the packages `gvfs-backends` and `gvfs-fuse`, which most of these systems already have.
 
 ## Build from source
 

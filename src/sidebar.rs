@@ -5,7 +5,7 @@ use crate::config::{self, list_end, move_entry, move_list, Side};
 use crate::dialogs;
 use crate::i18n::tr;
 use crate::icons::{self, Glyph};
-use crate::system;
+use crate::{server, system};
 use crate::ui::*;
 use crate::window::Win;
 use crate::work;
@@ -44,6 +44,20 @@ pub fn look_of(p: &Path) -> Option<(Option<String>, Option<String>)> {
 }
 
 fn row(w: &Rc<Win>, icon: &str, own: Option<&str>, text: &str, path: PathBuf, hue: Option<String>, here: &Path) -> gtk::Box {
+    let (a, p) = (w.clone(), path.clone());
+    let b = line(icon, own, text, hue, move || a.go(&p));
+    if path == here {
+        b.add_css_class("on");
+    }
+    if system::place_of(&path).is_none() {
+        b.set_tooltip_text(Some(&system::shown(&path)));
+    }
+    let w = w.clone();
+    on_click(&b, 2, move |_, _, _, _| w.new_tab(path.clone(), false));
+    b
+}
+/// The look of an entry, and what it does when pressed.
+fn line(icon: &str, own: Option<&str>, text: &str, hue: Option<String>, go: impl Fn() + Clone + 'static) -> gtk::Box {
     let b = css(hbox(10), "siderow");
     let g = own.and_then(|i| icons::chosen(i, 20)).unwrap_or_else(|| Glyph::new(icon).upcast());
     if let Some(h) = hue {
@@ -53,19 +67,9 @@ fn row(w: &Rc<Win>, icon: &str, own: Option<&str>, text: &str, path: PathBuf, hu
     let l = name_label(text);
     l.set_hexpand(true);
     b.append(&l);
-    if path == here {
-        b.add_css_class("on");
-    }
-    if system::place_of(&path).is_none() {
-        b.set_tooltip_text(Some(&path.to_string_lossy()));
-    }
     b.set_focusable(true);
     b.set_accessible_role(gtk::AccessibleRole::Link);
     describe(&b, text);
-    let go = {
-        let (w, p) = (w.clone(), path.clone());
-        move || w.go(&p)
-    };
     let g = gtk::GestureClick::new();
     let go2 = go.clone();
     g.connect_released(move |g, _, x, y| {
@@ -83,9 +87,55 @@ fn row(w: &Rc<Win>, icon: &str, own: Option<&str>, text: &str, path: PathBuf, hu
         glib::Propagation::Proceed
     });
     b.add_controller(k);
-    let w = w.clone();
-    on_click(&b, 2, move |_, _, _, _| w.new_tab(path.clone(), false));
     b
+}
+/// A connected drive or server, or one that a click connects.
+fn spot(w: &Rc<Win>, s: server::Spot, hue: Option<String>, here: &Path) -> gtk::Box {
+    let s = Rc::new(s);
+    let r = match &s.path {
+        Some(p) => row(w, s.icon, None, &s.name, p.clone(), hue, here),
+        None => {
+            let (w, s2) = (w.clone(), s.clone());
+            let r = css(line(s.icon, None, &s.name, hue, move || server::enter(&w, &s2.path, &s2.saved, &s2.volume)), "away");
+            r.set_tooltip_text(Some(tr(if s.saved.is_some() { "sv_away" } else { "sv_unopened" })));
+            r
+        }
+    };
+    if let Some(m) = s.mount.clone().filter(|_| w.pick.is_none()) {
+        let (w, n) = (w.clone(), s.name.clone());
+        let b = button("", None, tr(if m.icon == "net" { "ej_server_do" } else { "ej_do" }), move || server::eject(&w, &m, &n));
+        b.set_child(Some(&Glyph::sized("l/eject", 15)));
+        b.set_valign(gtk::Align::Center);
+        r.append(&b);
+    }
+    let w = w.clone();
+    on_click(&r, 3, move |g, _, x, y| {
+        let at = |f: fn(&Rc<Win>, &Path)| {
+            let (w, s) = (w.clone(), s.clone());
+            move || f(&w, s.path.as_deref().unwrap())
+        };
+        let on = |f: fn(&Rc<Win>, &server::Spot)| {
+            let (w, s) = (w.clone(), s.clone());
+            move || f(&w, &s)
+        };
+        let mut v = vec![item("folder", tr(if s.path.is_some() { "open" } else { "sv_connect" }), "", on(|w, s| server::enter(w, &s.path, &s.saved, &s.volume)))];
+        if s.path.is_some() {
+            v.push(item("plus", tr("open_tab"), "", at(|w, p| w.new_tab(p.into(), true))));
+            v.push(item("term", tr("terminal"), "", at(|w, p| w.terminal(p))));
+            v.push(item("space", tr("space"), "", at(crate::space::open)));
+        }
+        if s.saved.is_some() {
+            v.push(Row::Sep);
+            v.push(item("ren", tr("rename_side"), "", on(|w, s| server::rename(w, s.saved.as_ref().unwrap()))));
+            v.push(item("x", tr("remove_side"), "", on(|w, s| server::forget(w, s.saved.as_ref().unwrap()))));
+        }
+        if let Some(m) = s.mount.as_ref().filter(|_| w.pick.is_none()) {
+            v.push(Row::Sep);
+            v.push(item("l/eject", tr(if m.icon == "net" { "ej_server_do" } else { "ej_do" }), "", on(|w, s| server::eject(w, s.mount.as_ref().unwrap(), &s.name))));
+        }
+        menu(&g.widget().unwrap(), x, y, v);
+    });
+    r
 }
 
 pub fn fill(w: &Rc<Win>) {
@@ -97,7 +147,6 @@ pub fn fill(w: &Rc<Win>) {
     clear(b);
     let side = config::get(|c| c.side.clone());
     let here = w.dir();
-    let mounts = system::mounts();
     // where only a folder can be the answer, a list of files is no help
     let dirs = w.pick.as_ref().is_some_and(|p| !p.wants_files());
     for (k, s) in side.iter().enumerate() {
@@ -135,20 +184,8 @@ pub fn fill(w: &Rc<Win>) {
         } else if s.id.as_deref() == Some("mounts") {
             // an invisible place holder that shows whatever is connected
             let m = vbox(0);
-            for x in &mounts {
-                let r = row(w, x.icon, None, &x.name, x.path.clone(), hue(&side, k), &here);
-                let (win, p) = (w.clone(), x.path.clone());
-                on_click(&r, 3, move |g, _, x, y| {
-                    let (a, b, c, d, e) = (win.clone(), win.clone(), win.clone(), p.clone(), p.clone());
-                    let (f, g2, s) = (p.clone(), p.clone(), win.clone());
-                    menu(&g.widget().unwrap(), x, y, vec![
-                        item("folder", tr("open"), "", move || a.go(&d)),
-                        item("plus", tr("open_tab"), "", move || b.new_tab(e.clone(), true)),
-                        item("term", tr("terminal"), "", move || c.terminal(&f)),
-                        item("space", tr("space"), "", move || crate::space::open(&s, &g2)),
-                    ]);
-                });
-                m.append(&r);
+            for x in server::spots() {
+                m.append(&spot(w, x, hue(&side, k), &here));
             }
             m
         } else {

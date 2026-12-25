@@ -803,7 +803,7 @@ pub fn describe_entry(into: &gtk::Box, e: &Entry, big: bool, scale: i32) -> Arc<
         });
     }
     let kind = tr(if e.is_dir { "k_folder" } else { format::kind(&e.ext()).key });
-    let raw = if e.path.parent().is_none() { system::title(&e.path) } else { system::place_of(&e.path).map(|p| tr(p).to_string()).unwrap_or(format::name(&e.name, e.is_dir, true)) };
+    let raw = if e.path.parent().is_none() || system::mounts().iter().any(|m| m.path == e.path) || config::get(|c| c.servers.iter().any(|s| s.path.as_ref() == Some(&e.path))) { system::title(&e.path) } else { system::place_of(&e.path).map(|p| tr(p).to_string()).unwrap_or(format::name(&e.name, e.is_dir, true)) };
     // a short name in one piece starts where the lines below it do, also when
     // it runs the other way
     let long = raw.chars().count() > 18;
@@ -854,8 +854,9 @@ pub fn describe_entry(into: &gtk::Box, e: &Entry, big: bool, scale: i32) -> Arc<
     if e.mtime != 0 {
         put(3, tr("modified"), format::date(e.mtime, &style, true));
     }
-    if let Some(p) = e.path.parent() {
-        put(4, tr("location"), format::ltr(&p.to_string_lossy()));
+    // where the system keeps its servers says nothing
+    if let Some(p) = e.path.parent().filter(|p| p.file_name() != Some(std::ffi::OsStr::new("gvfs"))) {
+        put(4, tr("location"), system::shown(p));
     }
     if let Some((from, when)) = crate::ops::Ops::user().origin(&e.path) {
         if let Some(d) = from.parent() {
@@ -880,7 +881,7 @@ pub fn describe_entry(into: &gtk::Box, e: &Entry, big: bool, scale: i32) -> Arc<
         });
         // the whole disk would keep the drive busy for minutes
         if e.path.components().count() > 2 || big {
-            let quick = e.path != glib::home_dir() && e.path.parent().is_some();
+            let quick = e.path != glib::home_dir() && e.path.parent().is_some() && !system::is_far(&e.path);
             if quick {
                 glib::spawn_future_local(async move {
                     let (tx, rx) = async_channel::bounded(1);
@@ -1119,6 +1120,7 @@ impl Set {
             }
         });
         self.drop(tr("s_archives"), &c.archives, [("extract", "s_ar_extract"), ("look", "s_ar_look"), ("app", "s_ar_app")].map(|(k, t)| (k.into(), tr(t).into())).into(), |c, v| c.archives = v.into());
+        self.sw(tr("s_check"), c.check_moves, |c, v| c.check_moves = v);
         self.sw(tr("s_tabs"), c.keep_tabs, |c, v| {
             c.keep_tabs = v;
             if !v {
@@ -1250,6 +1252,7 @@ impl Set {
             let k = id.clone();
             self.sw(&own.unwrap_or_else(|| tr(&id).into()), config::has_place(&side, &id), move |c, v| config::show_place(&mut c.side, &k, v));
         }
+        self.sw(tr("s_server"), config::get(|c| c.server_button), |c, v| c.server_button = v);
         self.heading(tr("s_order"));
         self.body.append(&wrap_label(tr("s_sidehelp")));
         let s = self.clone();

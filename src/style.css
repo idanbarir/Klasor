@@ -197,3 +197,8 @@ window.klasor.csd{border-radius:12px;}
 .seek{background:@k_bar;border-bottom:1px solid @k_line;padding:6px 12px;}
 .klasor .seek button.seg{padding:3px 12px;}
 .hit{color:@k_dim;}
+.siderow.away{opacity:.62;}
+.siderow.away:hover{opacity:1;}
+.klasor .siderow button{padding:3px;min-height:0;min-width:0;border-radius:6px;color:@k_dim;}
+.klasor .siderow button:hover{background:@k_sel;color:@k_ink;}
+.klasor button.share{padding:8px 12px;}

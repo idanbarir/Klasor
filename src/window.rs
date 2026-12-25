@@ -271,8 +271,16 @@ impl Win {
             glib::Propagation::Proceed
         });
         let me = Rc::downgrade(&w);
+        let before = RefCell::new(system::mounts());
         system::watch_mounts(move || {
             if let Some(w) = me.upgrade() {
+                // nobody stays in a drive that is gone
+                let now = system::mounts();
+                for m in before.replace(now.clone()) {
+                    if !now.iter().any(|n| n.path == m.path) {
+                        w.leave(&m.path);
+                    }
+                }
                 sidebar::fill(&w);
             }
         });
@@ -427,6 +435,9 @@ impl Win {
         side_scroll.set_child(Some(&side));
         let foot = css(vbox(0), "sidefoot");
         foot.append(&button("head", Some(tr("new_list")), "", me(|w| dialogs::new_list(w, 0))));
+        if self.pick.is_none() && config::get(|c| c.server_button) {
+            foot.append(&button("net", Some(tr("sv_button")), "", me(|w| crate::server::dialog(w, ""))));
+        }
         let sidebar = css(vbox(0), "side");
         sidebar.set_size_request(config::get(|c| c.side_width), -1);
         sidebar.append(&side_scroll);
@@ -820,7 +831,17 @@ impl Win {
         e.select_region(0, -1);
         let w = self.clone();
         e.connect_activate(move |e| {
-            let p = system::typed_path(&e.text(), &w.dir());
+            // the address of a server
+            let t = e.text();
+            if t.contains("://") && !t.trim_start().starts_with("file:") || t.starts_with("\\\\") {
+                if let Some(uri) = crate::server::address(&t, "smb", "") {
+                    let w = w.clone();
+                    w.draw_crumbs(&w.dir());
+                    glib::idle_add_local_once(move || crate::server::open(&w, &uri, None));
+                    return;
+                }
+            }
+            let p = system::typed_path(&t, &w.dir());
             let w = w.clone();
             // canonical form, so that ".." and doubled slashes do not linger
             match p.canonicalize() {
@@ -1460,7 +1481,18 @@ impl Win {
     pub fn go(self: &Rc<Self>, p: &Path) {
         self.go_in(&self.tab(), p);
     }
+    /// Takes every list that shows this folder, or one in it, home.
+    pub fn leave(self: &Rc<Self>, p: &Path) {
+        for t in self.all() {
+            if t.dir().starts_with(p) {
+                self.go_in(&t, &glib::home_dir());
+            }
+        }
+    }
     fn go_in(self: &Rc<Self>, t: &Rc<Tab>, p: &Path) {
+        if crate::server::wake(self, p) {
+            return;
+        }
         if t.dir() != p || !t.query.borrow().is_empty() {
             t.save_widths();
             if t.dir() != p {

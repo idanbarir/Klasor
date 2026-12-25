@@ -246,7 +246,7 @@ impl Tab {
         self.aside.set(split && !on);
         let d = self.dir();
         self.name.set_text(&crate::system::title(&d));
-        self.path.set_text(&d.parent().filter(|_| !system::is_recent(&d)).map_or(String::new(), |p| format::ltr(&p.to_string_lossy())));
+        self.path.set_text(&d.parent().filter(|_| !system::is_recent(&d)).map_or(String::new(), system::shown));
         self.head.set_tooltip_text(Some(&*d.to_string_lossy()).filter(|_| !system::is_recent(&d)));
         if on { self.pane.add_css_class("on") } else { self.pane.remove_css_class("on") }
     }
@@ -1056,7 +1056,7 @@ impl Tab {
                     "created" if e.more.created != 0 => format::date(e.more.created, &style, timed),
                     "accessed" if e.more.accessed != 0 => format::date(e.more.accessed, &style, timed),
                     "extension" if !e.is_dir => e.ext().to_uppercase(),
-                    "location" => e.path.parent().map_or(String::new(), |p| format::ltr(&p.to_string_lossy())),
+                    "location" => e.path.parent().map_or(String::new(), system::shown),
                     "owner" if e.more.mode != 0 => system::owner(e.more.uid),
                     "permissions" if e.more.mode != 0 => format::ltr(&format::mode(e.more.mode)),
                     "type" => tr(if e.is_dir { "k_folder" } else { format::kind(&e.ext()).key }).into(),

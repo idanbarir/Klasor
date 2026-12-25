@@ -72,7 +72,7 @@ fn names(a: &Path, b: &Path) -> [String; 2] {
     if up(a) != up(b) {
         return [format!("{x} ({})", up(a)), format!("{y} ({})", up(b))];
     }
-    [a, b].map(|p| format::ltr(&p.to_string_lossy()))
+    [a, b].map(|p| crate::system::shown(p))
 }
 
 pub fn open(w: &Rc<Win>, a: &Path, b: &Path) {
@@ -106,7 +106,7 @@ pub fn open(w: &Rc<Win>, a: &Path, b: &Path) {
         let v = css(vbox(0), "field cmpside");
         v.set_hexpand(true);
         v.append(&css(name_label(&names[i]), "bold"));
-        let l = css(name_label(&format::ltr(&p.to_string_lossy())), "dim small");
+        let l = css(name_label(&crate::system::shown(p)), "dim small");
         l.set_ellipsize(pango::EllipsizeMode::Middle);
         v.append(&l);
         nav.append(&v);

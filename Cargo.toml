@@ -1,6 +1,6 @@
 [package]
 name = "klasor"
-version = "0.11.0"
+version = "0.12.0"
 edition = "2021"
 license = "MIT"
 description = "A clear, fast and familiar file manager for Linux"
@@ -39,6 +39,7 @@ name = "klasor"
 section = "utils"
 priority = "optional"
 depends = "$auto, poppler-utils"
+recommends = "gvfs-backends, gvfs-fuse"
 extended-description = """\
 Klasor is a file manager with tabs, a sidebar you arrange yourself, clear file \
 icons and undo for everything. It never overwrites a file and protects system \
