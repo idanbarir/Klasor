@@ -751,28 +751,29 @@ impl Ops {
     }
     /// More than one step if names inside had to change: undone last first,
     /// they get their old names once they are back.
-    pub fn move_to(&self, from: &Path, dir: &Path, job: &Job) -> Res<Vec<Step>> {
-        self.move_as(from, dir, file_name(from)?, job)
+    /// `steps` tells what was done also when a later part of it fails.
+    pub fn move_to(&self, from: &Path, dir: &Path, steps: &mut Vec<Step>, job: &Job) -> Res<()> {
+        self.move_as(from, dir, file_name(from)?, steps, job)
     }
-    fn move_as(&self, from: &Path, dir: &Path, name: &OsStr, job: &Job) -> Res<Vec<Step>> {
+    fn move_as(&self, from: &Path, dir: &Path, name: &OsStr, steps: &mut Vec<Step>, job: &Job) -> Res<()> {
         self.allow(from)?;
         self.guard(from, dir)?;
         let is_dir = from.symlink_metadata()?.is_dir();
         let name = &*self.fitting(dir, name);
         match placed(dir, name, is_dir, |p| rename_new(from, p)) {
-            Ok(to) => return Ok(vec![Step::Moved { from: from.into(), to }]),
+            Ok(to) => {
+                steps.push(Step::Moved { from: from.into(), to });
+                return Ok(());
+            }
             Err(e) if e.raw_os_error() == Some(libc::EXDEV) => {}
             Err(e) => return Err(e.into()),
         }
         // another drive: copy, make sure, then remove the original
-        let (tmp, mut names) = self.copy_temp(from, dir, job, true)?;
+        let (tmp, names) = self.copy_temp(from, dir, job, true)?;
         self.sure(from, &tmp, &names, job).inspect_err(|_| self.drop_temp(&tmp))?;
         let to = placed(dir, name, is_dir, |p| rename_new(&tmp, p)).inspect_err(|_| self.drop_temp(&tmp))?;
-        // if this fails both exist, which is safe, and the error says so
-        self.wipe(from)?;
         self.tell_all(&names);
-        names.push(Step::Moved { from: from.into(), to });
-        Ok(names)
+        moved(from, to, names, self.wipe(from), steps)
     }
     /// Fails unless the copy is all that the original is.
     fn sure(&self, from: &Path, copy: &Path, names: &[Step], job: &Job) -> Res<()> {
@@ -868,10 +869,7 @@ impl Ops {
         if copy {
             steps.push(Step::Made { path: to });
         } else {
-            // if this fails both exist, which is safe, and the error says so
-            self.wipe(from)?;
-            steps.extend(names);
-            steps.push(Step::Moved { from: from.into(), to });
+            moved(from, to, names, self.wipe(from), steps)?;
         }
         Ok(())
     }
@@ -1012,6 +1010,9 @@ impl Ops {
         // links come last, so that nothing is ever written through one
         let (mut links, mut same, mut dirs) = (vec![], vec![], vec![]);
         let mut since = 0u64;
+        // whose file is where, and what found no place
+        let mut whose: std::collections::HashMap<PathBuf, PathBuf> = Default::default();
+        let mut odd = vec![];
         let told = std::cell::RefCell::new(std::collections::HashSet::new());
         let fit = |p: &Path| -> PathBuf {
             let mut at = to.to_path_buf();
@@ -1035,7 +1036,14 @@ impl Ops {
             Some(fit(p.strip_prefix(o.parent()?).ok()?))
         };
         let bad = pack::walk(file, true, pw, job, &mut |i, r| {
-            let Some(at) = place(&i.path) else { return Ok(true) };
+            let Some(mut at) = place(&i.path) else { return Ok(true) };
+            // one name for a file and for a folder: the first one stays
+            let is_file = |p: &Path| p.symlink_metadata().is_ok_and(|m| !m.is_dir());
+            let over = at.ancestors().skip(1).take_while(|p| *p != to).any(is_file);
+            if over || match i.what { pack::What::Dir => is_file(&at), pack::What::File => at.is_dir(), _ => false } {
+                odd.push(i.path.to_string_lossy().into_owned());
+                return Ok(true);
+            }
             if let Some(d) = at.parent() {
                 fs::create_dir_all(d)?;
             }
@@ -1048,10 +1056,16 @@ impl Ops {
                 pack::What::Same(p) => same.push((at, p.clone(), i.mtime)),
                 pack::What::Other => {}
                 pack::What::File => {
-                    // a name that comes twice: the later one counts
                     if exists(&at) {
-                        self.wipe(&at)?;
+                        if whose.get(&at) == Some(&i.path) {
+                            // a name that comes twice: the later one counts
+                            self.wipe(&at)?;
+                        } else {
+                            // two names that are one on this drive
+                            at = free_name(at.parent().unwrap_or(to), at.file_name().unwrap_or_default(), false);
+                        }
                     }
+                    whose.insert(at.clone(), i.path.clone());
                     let f = fs::OpenOptions::new().write(true).create_new(true).mode(if i.run { 0o777 } else { 0o666 }).open(&at)?;
                     let mut b = vec![0u8; 1 << 18];
                     loop {
@@ -1077,10 +1091,11 @@ impl Ops {
             Ok(true)
         });
         // a stop inside a read arrives as an interrupted one
-        let bad = match bad {
+        let mut bad = match bad {
             Err(Fault::Io(e)) if e.kind() == ErrorKind::Interrupted => return Err(Fault::Stopped),
             r => r?,
         };
+        bad.extend(odd);
         for (at, p, t) in same {
             if let Some(src) = place(&p).filter(|s| s.is_file() && !exists(&at)) {
                 fs::copy(src, &at)?;
@@ -1221,7 +1236,9 @@ impl Ops {
         self.allow_into(dir)?;
         fs::create_dir_all(dir)?;
         // from the trash it was in, on whichever drive, its place is the last step
-        let s = self.move_as(file, dir, file_name(&to)?, job)?.pop().ok_or(Fault::NoTrash)?;
+        let mut s = vec![];
+        self.move_as(file, dir, file_name(&to)?, &mut s, job)?;
+        let s = s.pop().ok_or(Fault::NoTrash)?;
         if let Some(i) = info {
             let _ = fs::remove_file(i);
         }
@@ -1305,7 +1322,7 @@ impl Ops {
         for s in steps.iter().rev() {
             let one = |s: Step| vec![s];
             let (at, r) = match s {
-                Step::Moved { from, to } => (to, self.back(to, from, job)),
+                Step::Moved { from, to } => (to, self.back(to, from, &mut done, job).map(|_| vec![])),
                 // possibly changed since it was made, so it is not destroyed
                 Step::Made { path } => (path, self.trash(path).map(one)),
                 Step::Mode { path, was, now } => (path, self.set_mode(path, *now, *was).map(|_| one(Step::Mode { path: path.clone(), was: *now, now: *was }))),
@@ -1322,12 +1339,27 @@ impl Ops {
         }
         (done, bad)
     }
-    fn back(&self, now: &Path, was: &Path, job: &Job) -> Res<Vec<Step>> {
+    fn back(&self, now: &Path, was: &Path, done: &mut Vec<Step>, job: &Job) -> Res<()> {
         let dir = was.parent().ok_or(Fault::Protected)?;
         self.allow_into(dir)?;
         fs::create_dir_all(dir)?;
-        self.move_as(now, dir, file_name(was)?, job)
+        self.move_as(now, dir, file_name(was)?, done, job)
     }
+}
+/// Notes a move to another drive. If the original could not be removed (`gone`)
+/// both exist, which is safe, and undo has to know what is where.
+fn moved(from: &Path, to: PathBuf, names: Vec<Step>, gone: Res<()>, steps: &mut Vec<Step>) -> Res<()> {
+    match &gone {
+        Ok(()) => {
+            steps.extend(names);
+            steps.push(Step::Moved { from: from.into(), to });
+        }
+        // the original is whole, so what came of this is a copy
+        Err(_) if exists(from) && census(from) == census(&to) => steps.push(Step::Made { path: to }),
+        // part of it is gone: undo brings the whole one back beside the rest
+        Err(_) => steps.push(Step::Moved { from: from.into(), to }),
+    }
+    gone
 }
 /// Do the two names differ only in case and belong to one file?
 fn only_case(a: &Path, b: &Path) -> bool {
@@ -1558,7 +1590,7 @@ mod tests {
         let before = all(&t.w());
         for d in [src.clone(), src.join("עמוק"), t.p("way")] {
             assert!(matches!(t.o.copy(&src, &d, &go()), Err(Fault::Inside)));
-            assert!(matches!(t.o.move_to(&src, &d, &go()), Err(Fault::Inside)));
+            assert!(matches!(t.o.move_to(&src, &d, &mut vec![], &go()), Err(Fault::Inside)));
         }
         assert_eq!(before, all(&t.w()));
     }
@@ -1577,7 +1609,9 @@ mod tests {
         let src = sample(&t);
         let before = all(&t.p("src"));
         t.put("dst/תיקייה/x", "mine");
-        let m = t.o.move_to(&src, &t.p("dst"), &go()).unwrap().remove(0);
+        let mut m = vec![];
+        t.o.move_to(&src, &t.p("dst"), &mut m, &go()).unwrap();
+        let m = m.remove(0);
         assert!(!exists(&src));
         assert_eq!(name(&m), "תיקייה (2)");
         let (redo, bad) = t.o.undo(&[m], &go());
@@ -1620,6 +1654,26 @@ mod tests {
         t.put("c/c/f", "deep");
         assert!(matches!(t.o.replace(&t.p("c/c"), &t.w(), false, false, &mut s, &go()), Err(Fault::Inside)));
         assert!(t.p("c/c/f").exists());
+    }
+    #[test]
+    fn a_move_that_left_the_original() {
+        let t = T::new();
+        let no = || Err(io::Error::from(ErrorKind::PermissionDenied).into());
+        let fill = |d: &str| { t.put(&format!("{d}/f/1"), "one"); t.put(&format!("{d}/f/2"), "two"); t.p(&format!("{d}/f")) };
+        // nothing of it was removed: undo puts the copy away
+        let (a, b) = (fill("a"), fill("b"));
+        let mut s = vec![];
+        assert!(moved(&a, b.clone(), vec![], no(), &mut s).is_err());
+        assert!(t.o.undo(&s, &go()).1.is_empty());
+        assert!(a.join("1").exists() && a.join("2").exists() && !b.exists());
+        // half of it was: undo brings all of it back, beside what is left
+        let b = fill("b");
+        fs::remove_file(a.join("1")).unwrap();
+        let mut s = vec![];
+        assert!(moved(&a, b.clone(), vec![], no(), &mut s).is_err());
+        assert!(t.o.undo(&s, &go()).1.is_empty());
+        assert!(!b.exists() && a.join("2").exists());
+        assert_eq!(fs::read_to_string(t.p("a/f (2)/1")).unwrap(), "one");
     }
     #[test]
     fn locked_archives_are_checked() {
@@ -1694,7 +1748,8 @@ mod tests {
         assert_eq!((fs::read_to_string(a).unwrap(), fs::read_to_string(b).unwrap()), ("2".into(), "3".into()));
         assert_eq!(t.o.fitted.lock().unwrap().len(), 3);
         // a move: undone, every name is as it was, and redone too
-        let s = t.o.move_to(&src, &far, &go()).unwrap();
+        let mut s = vec![];
+        t.o.move_to(&src, &far, &mut s, &go()).unwrap();
         assert!(!exists(&src));
         let moved = |s: &[Step]| s.iter().any(|s| matches!(s, Step::Moved { to, .. } if to.starts_with(&far)));
         assert!(moved(&s));
@@ -1749,7 +1804,9 @@ mod tests {
         t.o.system = &[];
         let src = sample(&t);
         let before = all(&src);
-        let m = t.o.move_to(&src, far.path(), &go()).unwrap().remove(0);
+        let mut m = vec![];
+        t.o.move_to(&src, far.path(), &mut m, &go()).unwrap();
+        let m = m.remove(0);
         assert!(!exists(&src));
         assert_eq!(before, all(at(&m)));
         assert!(t.o.undo(&[m], &go()).1.is_empty());
@@ -1759,7 +1816,7 @@ mod tests {
         let pipe = cstr(&src.join("pipe")).unwrap();
         // SAFETY: a valid path inside this test's folder.
         assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
-        assert!(matches!(t.o.move_to(&src, far.path(), &go()), Err(Fault::Special)));
+        assert!(matches!(t.o.move_to(&src, far.path(), &mut vec![], &go()), Err(Fault::Special)));
         fs::remove_file(src.join("pipe")).unwrap();
         assert_eq!(before, all(&src));
         assert!(all(far.path()).is_empty());
@@ -1953,6 +2010,34 @@ mod tests {
         assert_eq!(fs::read_to_string(out.join("x/ok.txt")).unwrap(), "ok");
         assert_eq!(fs::read_to_string(out.join("x/abs.txt")).unwrap(), "abs");
         assert!(out.join("x/door").symlink_metadata().unwrap().is_dir());
+    }
+    #[test]
+    fn archives_with_a_name_for_two() {
+        let mut t = T::new();
+        let f = t.p("x.tar");
+        fs::write(&f, tar(&[
+            ("d/in.txt", b'0', "", "in"),
+            ("d", b'0', "", "a file with the name of a folder"),
+            ("f", b'0', "", "file"),
+            ("f/", b'5', "", ""),
+            ("f/under.txt", b'0', "", "no"),
+            ("twice", b'0', "", "1"),
+            ("twice", b'0', "", "2"),
+            ("a:b", b'0', "", "colon"),
+            ("a-b", b'0', "", "dash"),
+        ])).unwrap();
+        let out = t.dir("out");
+        let (_, bad) = t.o.unpack(&f, &[], &out, None, &CALM).unwrap();
+        let read = |n: &str| fs::read_to_string(out.join("x").join(n)).unwrap();
+        assert_eq!(bad, ["d", "f", "f/under.txt"]);
+        assert_eq!(["d/in.txt", "f", "twice", "a:b", "a-b"].map(read), ["in", "file", "2", "colon", "dash"]);
+        // a drive on which two of the names become one
+        let out = t.dir("strict");
+        t.o.system = &[];
+        *t.o.strict.lock().unwrap() = Some((out.clone(), true));
+        t.o.unpack(&f, &[], &out, None, &CALM).unwrap();
+        let v: std::collections::BTreeSet<String> = fs::read_dir(out.join("x")).unwrap().flatten().filter(|e| e.path().is_file()).map(|e| fs::read_to_string(e.path()).unwrap()).collect();
+        assert!(v.contains("colon") && v.contains("dash"), "{v:?}");
     }
     #[test]
     fn broken_and_stopped_leave_nothing() {

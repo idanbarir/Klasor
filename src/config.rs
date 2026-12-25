@@ -439,10 +439,12 @@ pub fn keep_marks(s: &str) {
 }
 /// Written beside the old file and swapped in, so a crash cannot leave half a file.
 fn swap_in(f: &std::path::Path, s: &str) -> std::io::Result<()> {
-    let tmp = f.with_extension("tmp");
+    // the window for choosing files is a process of its own, and saves too
+    let tmp = f.with_extension(format!("{}.tmp", std::process::id()));
     std::fs::create_dir_all(f.parent().unwrap())?;
-    std::fs::write(&tmp, s)?;
-    std::fs::rename(&tmp, f)
+    std::fs::write(&tmp, s).and_then(|_| std::fs::rename(&tmp, f)).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
 }
 pub fn get<R>(f: impl FnOnce(&Config) -> R) -> R {
     CFG.with_borrow(f)

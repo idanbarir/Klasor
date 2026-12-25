@@ -805,5 +805,6 @@
  "nw_check": "Check now",
  "nw_busy": "Checking…",
  "nw_none": "This is the newest version",
- "nw_fail": "No answer from GitHub. Try again later"
+ "nw_fail": "No answer from GitHub. Try again later",
+ "ap_path": "Klasor lies in a place with a space or a special character in its name: {n}. Install it from the package, or move it to a folder with a plain name"
 }

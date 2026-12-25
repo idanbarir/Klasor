@@ -1148,6 +1148,7 @@ impl Set {
         self.window.set_direction(if i18n::rtl() { gtk::TextDirection::Rtl } else { gtk::TextDirection::Ltr });
         self.window.set_title(Some(tr("settings")));
         self.title.set_text(tr("settings"));
+        let at = self.focused();
         clear(&self.nav);
         for (i, k) in SECTIONS.iter().enumerate() {
             let s = self.clone();
@@ -1174,6 +1175,41 @@ impl Set {
             _ => self.side(),
         }
         gtk::prelude::GtkWindowExt::set_focus(&self.window, gtk::Widget::NONE);
+        if let Some(at) = at {
+            self.refocus(&at);
+        }
+    }
+    /// Where the keyboard is: which child of which child, from the window down.
+    fn focused(&self) -> Option<Vec<usize>> {
+        let mut w = gtk::prelude::GtkWindowExt::focus(&self.window)?;
+        let top = self.window.child()?;
+        let mut at = vec![];
+        while w != top {
+            let up = w.parent()?;
+            if w.is::<gtk::Popover>() {
+                // an open list belongs to its button
+                at.clear();
+            } else {
+                at.push(std::iter::successors(w.prev_sibling(), |x| x.prev_sibling()).count());
+            }
+            w = up;
+        }
+        at.reverse();
+        Some(at)
+    }
+    /// Everything was made anew: the keyboard goes on from the same place, or
+    /// from the nearest one if that is gone.
+    fn refocus(&self, at: &[usize]) {
+        let Some(mut w) = self.window.child() else { return };
+        for n in at {
+            let Some(c) = std::iter::successors(w.first_child(), |x| x.next_sibling()).take(n + 1).last() else { break };
+            w = c;
+        }
+        if let Some(t) = w.downcast_ref::<gtk::Text>() {
+            t.grab_focus_without_selecting();
+        } else if !w.grab_focus() {
+            w.child_focus(gtk::DirectionType::TabForward);
+        }
     }
     /// Redraws after the current click has finished with its button.
     fn later(self: &Rc<Self>) {

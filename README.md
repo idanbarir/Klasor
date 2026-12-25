@@ -5,8 +5,7 @@
 Klasor is meant to need no getting used to: if you have ever used a file manager, you already know this one.
 *Klasör* is Turkish for "folder".
 
-> **Early version.** Copying, moving, renaming and deleting are new in 0.2. They are built to be careful (see below),
-> but keep a backup of what matters, as you should with any young file manager.
+> **Young software.** Klasor is built to be careful (see below), but keep a backup of what matters, as you should with any file manager.
 
 ## What works
 
@@ -79,7 +78,7 @@ cargo run --release
 
 | Keys | Action |
 |---|---|
-| Ctrl+T, Ctrl+W, Ctrl+Shift+T | New tab, close it, reopen it |
+| Ctrl+T, Ctrl+W, Ctrl+Shift+T | New tab (with its path marked for copying), close it, reopen it |
 | Ctrl+Tab, Ctrl+1…9 | Switch tabs |
 | Ctrl+Shift+PageUp, Ctrl+Shift+PageDown | Move the tab |
 | Alt+arrows, Backspace | Back, forward, up |
@@ -91,14 +90,13 @@ cargo run --release
 | Ctrl+PageUp, Ctrl+PageDown | In Quick look: previous or next sheet |
 | F1 | All the shortcuts |
 | Ctrl+F, Ctrl+Shift+F | Search by name, search inside files |
+| Ctrl+L | Type a path |
 | F3 | Two sides, or back to one |
 | Tab | To the other side |
 | Shift+F3 | Compare the two sides |
 | Shift+F5, Shift+F6 | Copy, move to the other side |
 | Delete, Shift+Delete | Trash, delete for good |
 | Ctrl+scroll, Ctrl+plus, Ctrl+minus, Ctrl+0 | Larger or smaller files and text, back to normal |
-| Ctrl+T | New tab, with its path marked for copying |
-| Ctrl+F, Ctrl+L | Search, type a path |
 | Ctrl+H, F5 | Hidden files, refresh |
 | Alt+Enter, Ctrl+, | Properties, settings |
 

@@ -32,6 +32,10 @@ fn exe() -> String {
     let p = PathBuf::from("/usr/bin/klasor");
     if p.exists() { p } else { std::env::current_exe().unwrap_or(p) }.to_string_lossy().into_owned()
 }
+/// A path that means the same in a shell and in a .desktop file.
+fn plain(x: &str) -> bool {
+    x.starts_with('/') && x.chars().all(|c| c.is_alphanumeric() || "/._+-".contains(c))
+}
 fn run(cmd: &[&str]) {
     let a: Vec<&std::ffi::OsStr> = cmd.iter().map(|s| s.as_ref()).collect();
     let _ = gio::Subprocess::newv(&a, gio::SubprocessFlags::STDOUT_SILENCE | gio::SubprocessFlags::STDERR_SILENCE);
@@ -60,6 +64,10 @@ pub fn folders(on: bool) -> Result<(), String> {
         }
         find(DESKTOP).ok_or("klasor.desktop?")?.set_as_default_for_type(FOLDER).map_err(|e| e.to_string())?;
         let x = exe();
+        // it goes into files with three ways of quoting: better none at all
+        if !plain(&x) {
+            return Err(crate::i18n::trn("ap_path", &x));
+        }
         // without Klasor the link goes where it went before
         put(&bus_file(), &format!("{MARK}\n[D-BUS Service]\nName=org.freedesktop.FileManager1\nExec=/bin/sh -c \"test -x '{x}' && exec '{x}' --service; exec nautilus --gapplication-service\"\n")).map_err(io)?;
         put(&login_file(), &format!("{MARK}\n[Desktop Entry]\nType=Application\nName=Klasor\nExec={x} --service\nTryExec={x}\nIcon=io.github.idanbarir.Klasor\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n")).map_err(io)?;
@@ -216,7 +224,9 @@ pub fn service() -> glib::ExitCode {
             let r = c
                 .register_object("/org/freedesktop/FileManager1", &node.lookup_interface("org.freedesktop.FileManager1").unwrap())
                 .method_call(|_, _, _, _, method, v, inv| {
-                    let (uris, id): (Vec<String>, String) = v.get().unwrap_or_default();
+                    let Some((uris, id)) = v.get::<(Vec<String>, String)>() else {
+                        return inv.return_dbus_error("org.freedesktop.DBus.Error.InvalidArgs", "(ass)");
+                    };
                     inv.return_value(None);
                     let mut a = vec![std::ffi::OsString::from(exe())];
                     match method {
@@ -283,6 +293,13 @@ mod tests {
         assert_eq!(value(&joined(own), CHOOSER), Some("klasor"));
         assert_eq!(left(&joined(own)), own);
         assert_eq!(value(&joined(""), CHOOSER), Some("klasor"));
+    }
+    #[test]
+    fn plain_paths() {
+        assert!(plain("/usr/bin/klasor") && plain("/home/דנה/.local/bin/klasor-0.18"));
+        for x in ["klasor", "/a b/klasor", "/a'b/klasor", "/a$b/klasor", "/a%b/klasor", "/a\"b", "/a;b", "/a\nb"] {
+            assert!(!plain(x), "{x}");
+        }
     }
     #[test]
     fn only_own_files_are_removed() {

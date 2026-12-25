@@ -828,7 +828,7 @@ fn bring_in(o: &Ops, v: Vec<Bring>, copy: bool, for_good: bool, j: &Job, r: &mut
         let res = if replace && o.landing(&x, &dir).is_some_and(|p| ops::exists(&p)) {
             o.replace(&x, &dir, copy, for_good && !o.has_trash(&dir), &mut r.steps, j)
         } else {
-            if copy { o.copy(&x, &dir, j).map(|s| vec![s]) } else { o.move_to(&x, &dir, j) }.map(|s| r.steps.extend(s))
+            if copy { o.copy(&x, &dir, j).map(|s| r.steps.push(s)) } else { o.move_to(&x, &dir, &mut r.steps, j) }
         };
         if let Err(e) = res {
             let stopped = matches!(e, Fault::Stopped);

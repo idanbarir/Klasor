@@ -3,18 +3,22 @@
   <id>io.github.idanbarir.Klasor</id>
   <name>Klasor</name>
   <summary>A clear, fast and familiar file manager</summary>
+  <summary xml:lang="he">מנהל קבצים ברור, מהיר ומוכר</summary>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>MIT</project_license>
   <developer id="io.github.idanbarir"><name>Idan Barir</name></developer>
   <description>
-    <p>Klasor is a file manager that needs no getting used to: tabs, three views, an information panel and a sidebar you arrange yourself, with your own lists, names and colors.</p>
+    <p>Klasor is a file manager that needs no getting used to: tabs, four views, an information panel and a sidebar you arrange yourself, with your own lists, names and colors.</p>
+    <p xml:lang="he">Klasor הוא מנהל קבצים שלא צריך להתרגל אליו: לשוניות, ארבע תצוגות, לוח מידע וסרגל צד שמסדרים לבד, עם רשימות, שמות וצבעים משלכם.</p>
     <p>Nothing is ever overwritten, everything can be undone, and system folders are protected.</p>
+    <p xml:lang="he">שום קובץ לא נדרס, כל פעולה אפשר לבטל, ותיקיות המערכת מוגנות.</p>
   </description>
   <launchable type="desktop-id">io.github.idanbarir.Klasor.desktop</launchable>
   <url type="homepage">https://github.com/idanbarir/Klasor</url>
   <url type="bugtracker">https://github.com/idanbarir/Klasor/issues</url>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.18.4" date="2026-12-25"/>
     <release version="0.18.3" date="2026-12-25"/>
     <release version="0.18.2" date="2026-12-25"/>
     <release version="0.18.1" date="2026-12-25"/>
