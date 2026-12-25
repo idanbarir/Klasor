@@ -29,6 +29,7 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
         ("Delete", "to_trash"),
         ("Shift+Delete", "delete_perm"),
         ("Ctrl+A  Esc", "sh_all"),
+        ("Ctrl+G", "tag"),
         ("Alt+Enter", "properties"),
     ]),
     ("sh_go", &[

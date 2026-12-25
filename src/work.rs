@@ -9,7 +9,7 @@ use crate::system;
 use crate::ui::*;
 use crate::window::Win;
 use gtk::prelude::*;
-use crate::{pack, pick};
+use crate::{pack, pick, tags};
 use gtk::{gdk, glib};
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
@@ -155,6 +155,8 @@ fn run_at(
             d.fetch_add(n, Ordering::Relaxed);
         };
         let r = f(&ops, &Job { stop: &s, bytes: &bytes }, a.load(Ordering::Relaxed));
+        tags::follow(&r.steps);
+        tags::save();
         let _ = tx.send_blocking(r);
     });
 
@@ -208,7 +210,7 @@ fn run_at(
 /// Nothing changes inside an archive, and nothing can be put into the list of
 /// recent files. Says so, if any of these are there.
 fn sealed(w: &Rc<Win>, p: &[PathBuf]) -> bool {
-    if p.iter().any(|p| p.parent().is_some_and(system::is_recent)) {
+    if p.iter().any(|p| p.parent().is_some_and(system::is_list)) {
         w.toast(tr("re_sealed"));
         return true;
     }
@@ -552,6 +554,10 @@ pub fn restore(w: &Rc<Win>, p: Vec<PathBuf>) {
 }
 
 pub fn transfer(w: &Rc<Win>, src: Vec<PathBuf>, dir: PathBuf, copy: bool) {
+    if let Some(t) = tags::of_page(&dir) {
+        // dropped on a tag: they get it, and stay where they are
+        return tag(w, src, t, true);
+    }
     if sealed(w, &[dir.join("x")]) || sealed(w, &src) {
         return;
     }
@@ -788,6 +794,8 @@ pub fn rename(w: &Rc<Win>, p: PathBuf, name: String) {
         Ok(s) => {
             let Step::Moved { to, .. } = &s else { return };
             let to = to.clone();
+            tags::follow(std::slice::from_ref(&s));
+            tags::save();
             // a new folder and its first name are undone together
             let fresh = UNDO.with_borrow(|u| matches!(u.last().map(|l| &l.0[..]), Some([Step::Made { path }]) if *path == p2));
             if fresh {
@@ -865,6 +873,49 @@ pub fn set_modes(w: &Rc<Win>, p: PathBuf, g: ops::Grant, deep: bool, then: impl 
             }
         });
     });
+}
+
+/// Puts a tag on files, or takes it off.
+pub fn tag(w: &Rc<Win>, p: Vec<PathBuf>, name: &str, on: bool) {
+    let o = Ops::user();
+    let p: Vec<PathBuf> = p.into_iter().filter(|p| !p.parent().is_some_and(|d| o.is_trash(d) || pack::split(d).is_some())).collect();
+    if p.is_empty() {
+        return;
+    }
+    let (known, name) = (tags::known(), name.to_string());
+    let label = format::isolate(&system::title(&tags::page(&name)));
+    run(w, tr("work_other").into(), |_| 0, move |o, j, _| {
+        let mut r = Report::default();
+        for x in p {
+            if j.stop.load(Ordering::Relaxed) {
+                r.bad.push((x, Fault::Stopped));
+                break;
+            }
+            match o.tag(&x, &known.change(&tags::of(&x), &name, on)) {
+                Ok(s) => r.steps.extend(s),
+                Err(e) => r.bad.push((x, e)),
+            }
+        }
+        r
+    }, move |w, r| {
+        if !r.steps.is_empty() {
+            w.toast_undo(&trn(if on { "tg_done_on" } else { "tg_done_off" }, label));
+        }
+        remember(r.steps);
+        complain(w, &r.bad);
+    });
+}
+/// Writes the new name of a tag on the files that have it. Those out of reach
+/// keep the old one, and Klasor knows what it means.
+pub fn rename_tag(w: &Rc<Win>, known: tags::Known, was: String, name: String) {
+    run(w, tr("work_other").into(), |_| 0, move |o, _, _| {
+        for p in known.files(std::slice::from_ref(&was), None) {
+            let old = tags::of(&p);
+            let new: Vec<String> = known.change(&old, &was, false).into_iter().chain(known.has(&old, &was).then(|| name.clone())).collect();
+            let _ = o.tag(&p, &new);
+        }
+        Report::default()
+    }, |_, _| {});
 }
 
 fn back(w: &Rc<Win>, redo: bool) {

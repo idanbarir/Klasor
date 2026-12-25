@@ -5,7 +5,7 @@ use crate::config::{self, list_end, move_entry, move_list, Side};
 use crate::dialogs;
 use crate::i18n::tr;
 use crate::icons::{self, Glyph};
-use crate::{server, system};
+use crate::{server, system, tagging, tags, theme};
 use crate::ui::*;
 use crate::window::Win;
 use crate::work;
@@ -17,7 +17,7 @@ use std::rc::Rc;
 
 pub fn label_of(s: &Side) -> String {
     if let Some(h) = &s.heading {
-        return if matches!(h.as_str(), "my" | "places" | "drives") { tr(h).into() } else { h.clone() };
+        return if matches!(h.as_str(), "my" | "places" | "drives" | "tags") { tr(h).into() } else { h.clone() };
     }
     s.label.clone().unwrap_or_else(|| system::side_path(s).map(|p| system::title(&p)).unwrap_or_default())
 }
@@ -35,6 +35,9 @@ fn hue(side: &[Side], k: usize) -> Option<String> {
 
 /// How the sidebar shows a folder: its own icon, if it has one, and colour.
 pub fn look_of(p: &Path) -> Option<(Option<String>, Option<String>)> {
+    if let Some(t) = tags::of_page(p) {
+        return tags::get(t).map(|t| (Some(t.icon.unwrap_or("glyph:dot".into())), t.color));
+    }
     config::get(|c| {
         let all = || (0..c.side.len()).filter(|k| c.side[*k].heading.is_none() && system::side_path(&c.side[*k]).as_deref() == Some(p));
         // of two entries for one folder, the one with an icon speaks for it
@@ -49,7 +52,7 @@ fn row(w: &Rc<Win>, icon: &str, own: Option<&str>, text: &str, path: PathBuf, hu
     if path == here {
         b.add_css_class("on");
     }
-    if system::place_of(&path).is_none() {
+    if system::place_of(&path).is_none() && !system::is_list(&path) {
         b.set_tooltip_text(Some(&system::shown(&path)));
     }
     let w = w.clone();
@@ -61,7 +64,7 @@ fn line(icon: &str, own: Option<&str>, text: &str, hue: Option<String>, go: impl
     let b = css(hbox(10), "siderow");
     let g = own.and_then(|i| icons::chosen(i, 20)).unwrap_or_else(|| Glyph::new(icon).upcast());
     if let Some(h) = hue {
-        g.add_css_class(&format!("hue-{h}"));
+        g.add_css_class(&theme::hue(&h));
     }
     b.append(&g);
     let l = name_label(text);
@@ -150,7 +153,7 @@ pub fn fill(w: &Rc<Win>) {
     // where only a folder can be the answer, a list of files is no help
     let dirs = w.pick.as_ref().is_some_and(|p| !p.wants_files());
     for (k, s) in side.iter().enumerate() {
-        if s.off || dirs && s.id.as_deref() == Some("recent") {
+        if s.off || dirs && (matches!(s.id.as_deref(), Some("recent" | "tags")) || s.heading.as_deref() == Some("tags")) {
             // the lines here and those in the settings go by the same numbers
             b.append(&vbox(0));
             continue;
@@ -160,18 +163,19 @@ pub fn fill(w: &Rc<Win>) {
             let h = css(hbox(6), "sidehead small");
             if let Some(i) = s.icon.as_deref().and_then(|i| icons::chosen(i, 18)) {
                 if let Some(c) = hue(&side, k) {
-                    i.add_css_class(&format!("hue-{c}"));
+                    i.add_css_class(&theme::hue(&c));
                 }
                 h.append(&i);
             }
             let l = name_label(&text);
             l.set_hexpand(true);
             if let Some(c) = hue(&side, k) {
-                l.add_css_class(&format!("hue-{c}"));
+                l.add_css_class(&theme::hue(&c));
             }
             h.append(&l);
             let win = w.clone();
-            let plus = button("", None, tr("add_folder"), move || dialogs::add_folder(&win, k));
+            let mine = s.heading.as_deref() == Some("tags");
+            let plus = button("", None, tr(if mine { "tg_new" } else { "add_folder" }), move || if mine { tagging::edit(&win, win.window.upcast_ref(), None, || {}) } else { dialogs::add_folder(&win, k) });
             plus.set_child(Some(&Glyph::sized("plus", 15)));
             h.append(&plus);
             let win = w.clone();
@@ -188,6 +192,15 @@ pub fn fill(w: &Rc<Win>) {
                 m.append(&spot(w, x, hue(&side, k), &here));
             }
             m
+        } else if s.id.as_deref() == Some("tags") {
+            let v = vbox(0);
+            for t in tagging::in_side() {
+                let r = row(w, "l/tag", Some(t.icon.as_deref().unwrap_or("glyph:dot")), &t.label(), tags::page(&t.name), t.color.clone().or_else(|| hue(&side, k)), &here);
+                let w = w.clone();
+                on_click(&r, 3, move |g, _, x, y| tagging::context(&w, &t, &g.widget().unwrap(), x, y));
+                v.append(&r);
+            }
+            v
         } else {
             let Some(p) = system::side_path(s) else {
                 // a place this computer does not have: keep its line in the settings, show nothing
@@ -211,7 +224,7 @@ pub fn fill(w: &Rc<Win>) {
                 r
             }
         };
-        if s.id.as_deref() != Some("mounts") {
+        if !matches!(s.id.as_deref(), Some("mounts" | "tags")) {
             let win = w.clone();
             on_click(&c, 3, move |g, _, x, y| context(&win, k, &g.widget().unwrap(), x, y));
         }
@@ -364,13 +377,13 @@ pub fn accept_drops(w: &Rc<Win>) {
                 if side.get(i)?.off || side[i].id.as_deref() == Some("recent") {
                     return None;
                 }
-                let inner: Vec<gtk::Widget> = if side.get(i)?.id.as_deref() == Some("mounts") { std::iter::successors(c.first_child(), |c| c.next_sibling()).collect() } else { vec![c.clone()] };
-                let mounts = if inner.len() == 1 && inner[0] == *c { vec![] } else { system::mounts() };
+                let inner: Vec<gtk::Widget> = if matches!(side.get(i)?.id.as_deref(), Some("mounts" | "tags")) { std::iter::successors(c.first_child(), |c| c.next_sibling()).collect() } else { vec![c.clone()] };
+                let mounts = if inner.len() == 1 && inner[0] == *c { vec![] } else if side[i].id.as_deref() == Some("tags") { tagging::in_side().iter().map(|t| tags::page(&t.name)).collect() } else { system::mounts().into_iter().map(|m| m.path).collect() };
                 inner.into_iter().enumerate().find_map(|(n, c)| {
                     let (a, z) = span(&c);
                     let f = (y - a) / (z - a).max(1.);
-                    let edge = if pins { 0.28 } else { 0. };
-                    let p = if mounts.is_empty() { system::side_path(&side[i]) } else { mounts.get(n).map(|m| m.path.clone()) };
+                    let edge = if pins && side[i].id.as_deref() != Some("tags") { 0.28 } else { 0. };
+                    let p = if mounts.is_empty() { system::side_path(&side[i]) } else { mounts.get(n).cloned() };
                     (f >= edge && f < 1. - edge).then_some((c, p?))
                 })
             });

@@ -32,6 +32,8 @@ mod portal;
 mod sidebar;
 mod symbols;
 mod system;
+mod tagging;
+mod tags;
 mod tab;
 mod theme;
 mod thumbs;
@@ -122,7 +124,7 @@ fn show(app: &gtk::Application, v: Vec<(gio::File, Look)>) {
     });
     let mut picked: Vec<PathBuf> = vec![];
     for (p, l) in v {
-        if l == Look::Open && (p.is_dir() || matches!(system::place_of(&p), Some("trash" | "recent")) || pack::split(&p).is_some()) {
+        if l == Look::Open && (p.is_dir() || matches!(system::place_of(&p), Some("trash" | "recent")) || system::is_list(&p) || pack::split(&p).is_some()) {
             w.show_folder(p);
         } else if p.parent().is_some() {
             if l == Look::Properties {

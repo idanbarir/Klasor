@@ -8,7 +8,7 @@ use crate::tab::{normal_zoom, set_view, view_of, State, Tab};
 use crate::pick::{self, Kind, Pick};
 use crate::ui::*;
 use crate::ops::Ops;
-use crate::{dialogs, format, icons, keys, pack, sidebar, system, theme, work};
+use crate::{dialogs, format, icons, keys, pack, sidebar, system, tagging, theme, work};
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib, pango};
 use std::cell::{Cell, RefCell};
@@ -107,7 +107,7 @@ fn last_tabs() -> (Vec<(PathBuf, Option<PathBuf>)>, usize) {
     let (tx, rx) = std::sync::mpsc::channel();
     for (i, p) in all.iter().cloned().enumerate() {
         let tx = tx.clone();
-        std::thread::spawn(move || tx.send((i, p.is_dir() || system::is_recent(&p) || pack::split(&p).is_some())));
+        std::thread::spawn(move || tx.send((i, p.is_dir() || system::is_list(&p) || pack::split(&p).is_some())));
     }
     drop(tx);
     // a drive that does not answer must not hold the window back; its tab
@@ -517,7 +517,7 @@ impl Win {
             free.set_cursor_from_name(Some("pointer"));
             let w = Rc::downgrade(self);
             on_click(&free, 1, move |_, _, _, _| if let Some(w) = w.upgrade() {
-                if !w.in_archive() && !w.in_recent() {
+                if !w.in_archive() && !w.in_list() {
                     crate::space::open(&w, &w.dir());
                 }
             });
@@ -608,7 +608,7 @@ impl Win {
         }
         ui.back.set_sensitive(t.at.get() > 0);
         ui.fwd.set_sensitive(t.at.get() + 1 < t.hist.borrow().len());
-        ui.up.set_sensitive(dir.parent().is_some() && !system::is_recent(&dir));
+        ui.up.set_sensitive(dir.parent().is_some() && !system::is_list(&dir));
         self.draw_crumbs(&dir);
         self.window.set_title(Some(&self.pick.as_ref().map_or_else(|| system::title(&dir), |p| p.req.title.clone())));
         self.quiet.set(true);
@@ -617,7 +617,7 @@ impl Win {
         sidebar::fill(self);
         self.draw_actions();
         self.selection_changed();
-        if system::is_recent(&dir) {
+        if system::is_list(&dir) {
             return ui.free.set_text("");
         }
         let l = ui.free.downgrade();
@@ -662,7 +662,7 @@ impl Win {
                 let plain = own.is_none();
                 let g = own.unwrap_or_else(|| Glyph::new(system::icon_of(&d)).upcast());
                 match hue {
-                    Some(c) => g.add_css_class(&format!("hue-{c}")),
+                    Some(c) => g.add_css_class(&theme::hue(&c)),
                     None if !plain => g.add_css_class("own"),
                     None => {}
                 }
@@ -757,7 +757,7 @@ impl Win {
         let mut p = Some(p);
         while let Some(x) = p {
             v.push(x.to_path_buf());
-            if mounts.iter().any(|m| m == x) || matches!(system::place_of(x), Some("home" | "recent" | "trash" | "disk")) {
+            if mounts.iter().any(|m| m == x) || matches!(system::place_of(x), Some("home" | "recent" | "trash" | "disk")) || system::is_list(x) {
                 break;
             }
             p = x.parent();
@@ -795,7 +795,7 @@ impl Win {
     }
     /// What can be done with a folder of the path, without going there.
     fn crumb_menu(self: &Rc<Self>, at: &gtk::Widget, x: f64, y: f64, p: &Path) {
-        if system::is_recent(p) {
+        if system::is_list(p) {
             return;
         }
         let on = |f: fn(&Rc<Win>, &Path)| {
@@ -823,7 +823,7 @@ impl Win {
         e.set_has_frame(false);
         e.set_hexpand(true);
         describe(&e, tr("path_hint"));
-        if !self.in_recent() {
+        if !self.in_list() {
             e.set_text(&self.dir().to_string_lossy());
         }
         ui.crumbs.append(&e);
@@ -916,6 +916,12 @@ impl Win {
             ui.act.append(&sep("vsep"));
             add(b("x", tr("re_forget"), "", false, |w| system::forget_recent(&w.paths())), Some(Need::Any));
             add(b("l/eraser", tr("re_clear"), "", false, work::clear_recent), Some(Need::Full));
+        } else if self.in_list() {
+            add(b("l/folder-search", tr("show_in"), "", false, |w| w.show_files(w.paths())), Some(Need::Any));
+            add(b("copy", tr("copy"), "Ctrl+C", false, |w| work::put(w, w.paths(), false)), Some(Need::Any));
+            ui.act.append(&sep("vsep"));
+            add(b("x", tr("tg_off"), "", false, |w| if let Some(t) = tagging::here(w) { work::tag(w, w.paths(), &t.name, false) }), Some(Need::Any));
+            add(b("ren", tr("tg_edit"), "", false, |w| if let Some(t) = tagging::here(w) { tagging::edit(w, w.window.upcast_ref(), Some(t), || {}) }), None);
         } else {
             add(b("nf", tr("new_folder"), "Ctrl+Shift+N", false, work::new_folder), None);
             let f = button("l/file-plus", None, tr("new_file"), || {});
@@ -1007,6 +1013,10 @@ impl Win {
     }
     pub fn in_recent(&self) -> bool {
         !self.tabs.borrow().is_empty() && system::is_recent(&self.dir())
+    }
+    /// Files from all over, not a folder.
+    pub fn in_list(&self) -> bool {
+        !self.tabs.borrow().is_empty() && system::is_list(&self.dir())
     }
     /// The archive that is open in this tab.
     fn archive(&self) -> PathBuf {
@@ -1176,6 +1186,20 @@ impl Win {
             ui.info.append(&pv);
             ui.info.append(&css(name_label(tr("recent")), "title"));
             ui.info.append(&css(wrap_label(tr("re_about")), "dim"));
+            return;
+        }
+        if let Some(tag) = tagging::here(self).filter(|_| s.is_empty()) {
+            let pv = css(vbox(0), "pv");
+            pv.set_margin_bottom(12);
+            let g = tagging::mark(&tag, 72);
+            g.set_halign(gtk::Align::Center);
+            g.set_valign(gtk::Align::Center);
+            g.set_vexpand(true);
+            pv.append(&g);
+            pv.set_vexpand(false);
+            ui.info.append(&pv);
+            ui.info.append(&css(name_label(&tag.label()), "title"));
+            ui.info.append(&css(wrap_label(tr("tg_about")), "dim"));
             return;
         }
         let one = s.into_iter().next().unwrap_or_else(|| Entry::new(t.dir()));
@@ -1533,7 +1557,7 @@ impl Win {
     }
     fn up(self: &Rc<Self>) {
         let d = self.dir();
-        if d.parent().is_some() && !system::is_recent(&d) {
+        if d.parent().is_some() && !system::is_list(&d) {
             self.go_to_file(&d);
         }
     }
@@ -1685,7 +1709,7 @@ impl Win {
         r.push(Row::Sep);
         r.push(item("cut", tr("cut"), "Ctrl+X", on(|w, _| work::put(w, w.paths(), true))));
         r.push(item("copy", tr("copy"), "Ctrl+C", on(|w, _| work::put(w, w.paths(), false))));
-        if !self.in_recent() && work::can_paste(&WidgetExt::display(&self.window)) {
+        if !self.in_list() && work::can_paste(&WidgetExt::display(&self.window)) {
             r.push(item("paste", tr("paste"), "Ctrl+V", on(|w, _| work::paste(w))));
         }
         if has("move_to") {
@@ -1712,6 +1736,10 @@ impl Win {
         }
         r.extend(crate::own::rows(self, at, x, y, &s, false));
         r.push(Row::Sep);
+        if has("tag") {
+            let (w, a) = (self.clone(), at.clone());
+            r.push(item("l/tag", tr("tag"), "Ctrl+G", move || tagging::choose(&w, &a, x, y)));
+        }
         r.push(item("ren", tr(if one { "rename" } else { "rename_many" }), "F2", on(|w, _| w.tab().rename(w))));
         if has("copy_path") {
             r.push(item_if(one, "link", tr("copy_path"), "", on(|w, e| w.copy_path(&e.path))));
@@ -1720,6 +1748,10 @@ impl Win {
             r.push(item_if(one, "pin", tr("pin"), "", on(|w, e| sidebar::pin(w, &e.path))));
         }
         r.push(Row::Sep);
+        if let Some(t) = tagging::here(self) {
+            let w = self.clone();
+            r.push(item("x", tr("tg_off"), "", move || work::tag(&w, w.paths(), &t.name, false)));
+        }
         if self.in_recent() {
             r.push(item("x", tr("re_forget"), "", on(|w, _| system::forget_recent(&w.paths()))));
         }
@@ -1740,7 +1772,7 @@ impl Win {
             move || f(&w)
         };
         if self.pick.is_some() {
-            let there = !self.in_recent();
+            let there = !self.in_list();
             return menu(at, x, y, vec![
                 item_if(there, "nf", tr("new_folder"), "Ctrl+Shift+N", on(work::new_folder)),
                 item_if(there, "pin", tr("pin"), "", on(|w| sidebar::pin(w, &w.dir()))),
@@ -1760,7 +1792,17 @@ impl Win {
         let mut r = vec![];
         if self.in_trash() {
             r.push(item_if(self.tab().len() > 0, "trash", tr("empty_trash"), "", on(|w| work::empty_trash(w, &w.dir()))));
-        } else if self.in_recent() {
+        } else if let Some(t) = tagging::here(self) {
+            let w = self.clone();
+            return menu(at, x, y, vec![
+                item("ren", tr("tg_edit"), "", move || tagging::edit(&w, w.window.upcast_ref(), Some(t.clone()), || {})),
+                Row::Sep,
+                item("ok", tr("select_all"), "Ctrl+A", on(|w| { w.tab().sel.select_all(); })),
+                item_if(work::can_undo(), "undo", tr("undo"), "Ctrl+Z", on(work::undo)),
+                item_if(work::can_redo(), "redo", tr("redo"), "Ctrl+Y", on(work::redo)),
+                item("refresh", tr("refresh"), "F5", on(|w| w.tab().load(w, None))),
+            ]);
+        } else if self.in_list() {
             return menu(at, x, y, vec![
                 item_if(self.tab().len() > 0, "l/eraser", tr("re_clear"), "", on(work::clear_recent)),
                 Row::Sep,
@@ -1930,6 +1972,10 @@ impl Win {
                 ('z', _) if !typing => work::undo(self),
                 ('n', true) if !self.in_trash() => work::new_folder(self),
                 ('a', _) if !typing => { self.tab().sel.select_all(); }
+                ('g', _) if !typing => {
+                    let r = self.tab().root.clone();
+                    tagging::choose(self, r.upcast_ref(), if rtl() { r.width() as f64 - 40. } else { 40. }, 60.)
+                }
                 ('1'..='9', _) => self.select_tab(c as usize - '1' as usize),
                 _ => return false,
             }

@@ -74,9 +74,10 @@ pub struct Tab {
     widths: RefCell<HashMap<String, f64>>,
 }
 
-/// The recent files keep a view of their own in any case: by last use.
+/// The recent files keep a view of their own in any case: by last use. So do
+/// the files with a tag.
 fn view_key(c: &config::Config, p: &Path) -> String {
-    if c.per_folder || system::is_recent(p) { p.to_string_lossy().into_owned() } else { "*".into() }
+    if c.per_folder || system::is_list(p) { p.to_string_lossy().into_owned() } else { "*".into() }
 }
 /// How a folder is shown: its own memory, or the defaults.
 pub fn view_of(p: &Path) -> View {
@@ -126,6 +127,11 @@ fn scaled(w: f64, percent: i32) -> i32 {
 }
 fn icon_px(v: &View) -> i32 {
     if v.view == "icons" { v.zoom } else { (v.zoom as f64 * 0.4 + 2.).round() as i32 }
+}
+
+/// The box of a cell that has the name in it, beside the icon.
+fn texts_in(c: &gtk::Box) -> Option<gtk::Box> {
+    c.first_child()?.next_sibling().and_downcast()
 }
 
 type Tasks = Rc<RefCell<HashMap<gtk::ListItem, Vec<glib::JoinHandle<()>>>>>;
@@ -246,8 +252,8 @@ impl Tab {
         self.aside.set(split && !on);
         let d = self.dir();
         self.name.set_text(&crate::system::title(&d));
-        self.path.set_text(&d.parent().filter(|_| !system::is_recent(&d)).map_or(String::new(), system::shown));
-        self.head.set_tooltip_text(Some(&*d.to_string_lossy()).filter(|_| !system::is_recent(&d)));
+        self.path.set_text(&d.parent().filter(|_| !system::is_list(&d)).map_or(String::new(), system::shown));
+        self.head.set_tooltip_text(Some(&*d.to_string_lossy()).filter(|_| !system::is_list(&d)));
         if on { self.pane.add_css_class("on") } else { self.pane.remove_css_class("on") }
     }
     pub fn len(&self) -> u32 {
@@ -285,20 +291,27 @@ impl Tab {
         self.state.set(State::Loading);
         let inside = self.inside();
         let recent = system::is_recent(&dir);
-        self.seek.set_visible(!q.is_empty() && !recent && crate::pack::split(&dir).is_none());
+        // files with a tag: the page of one, or a search for "#tag"
+        let tagged = self.tagged();
+        self.seek.set_visible(!q.is_empty() && !recent && tagged.is_none() && crate::pack::split(&dir).is_none());
         for (b, on) in [(&self.seek_names, !inside), (&self.seek_inside, inside)] {
             if on { b.add_css_class("on") } else { b.remove_css_class("on") }
         }
         self.seek_note.set_text("");
         let (tab, win, my) = (self.clone(), w.clone(), stop.clone());
-        if q.is_empty() || recent {
+        if q.is_empty() || recent || tagged.is_some() {
             let (tx, rx) = async_channel::unbounded();
             let d = dir.clone();
             // the list is read here, as GTK wants; the files on the thread
             let list = recent.then(|| system::recent().unwrap_or_default());
+            let (known, listed) = (crate::tags::known(), recent || tagged.is_some());
             std::thread::spawn(move || {
                 let send = |l| { let _ = tx.send_blocking(l); };
                 match list {
+                    _ if tagged.is_some() => {
+                        let (names, rest, under) = tagged.unwrap();
+                        files::tagged(&known, &names, under.as_deref(), &rest, &stop, send)
+                    }
                     Some(l) => files::recent(l, &q, &stop, send),
                     None => files::load(&d, &stop, send),
                 }
@@ -326,7 +339,7 @@ impl Tab {
                     }
                 }
             });
-            if recent { self.monitor.replace(None); } else { self.watch(w, &dir) }
+            if listed { self.monitor.replace(None); } else { self.watch(w, &dir) }
         } else {
             self.monitor.take();
             self.all.borrow_mut().clear();
@@ -369,9 +382,24 @@ impl Tab {
             });
         }
     }
+    /// The tags whose files are listed now, what their names contain, and
+    /// the folder they are in, if not anywhere.
+    fn tagged(&self) -> Option<(Vec<String>, String, Option<PathBuf>)> {
+        let (dir, q) = (self.dir(), self.query.borrow().trim().to_string());
+        let asked = crate::tags::query(&q);
+        if let Some(t) = crate::tags::of_page(&dir) {
+            let (mut names, rest) = asked.unwrap_or((vec![], q));
+            names.push(t.into());
+            return Some((names, rest, None));
+        }
+        if system::is_recent(&dir) || crate::pack::split(&dir).is_some() {
+            return None;
+        }
+        asked.map(|(n, rest)| (n, rest, Some(dir)))
+    }
     /// Is it the contents of files that are searched now?
     pub fn inside(&self) -> bool {
-        config::get(|c| c.search_inside) && !self.query.borrow().trim().is_empty() && !system::is_recent(&self.dir()) && crate::pack::split(&self.dir()).is_none()
+        config::get(|c| c.search_inside) && !self.query.borrow().trim().is_empty() && self.tagged().is_none() && !system::is_recent(&self.dir()) && crate::pack::split(&self.dir()).is_none()
     }
     /// Follows changes made by other programs.
     fn watch(self: &Rc<Self>, w: &Rc<Win>, dir: &Path) {
@@ -466,9 +494,10 @@ impl Tab {
             State::Broken => (tr("f_archive"), ""),
             _ if search && busy => (tr("searching"), ""),
             _ if busy => return,
-            _ if search && system::is_recent(&self.dir()) => (tr("no_results"), ""),
+            _ if search && (system::is_list(&self.dir()) || self.tagged().is_some()) => (tr("no_results"), ""),
             _ if search => (tr("no_results"), tr(if self.inside() { "seek_none" } else { "no_results_sub" })),
             _ if system::is_recent(&self.dir()) => if system::recent().is_some() { (tr("re_empty"), tr("re_empty_note")) } else { (tr("re_off"), tr("re_off_note")) },
+            _ if self.tagged().is_some() => (tr("tg_empty"), tr("tg_empty_note")),
             _ => (tr("empty"), ""),
         };
         self.empty.append(&css(gtk::Label::new(Some(a)), "title"));
@@ -507,7 +536,7 @@ impl Tab {
         let [e] = &s[..] else { return };
         let i = gtk::BitsetIter::init_first(&self.sel.selection()).map_or(0, |x| x.1);
         let Some(cell) = self.cells.borrow().iter().find(|c| c.0.upgrade().is_some_and(|l| l.item().is_some() && l.position() == i)).and_then(|c| c.1.upgrade()) else { return };
-        let Some(texts) = cell.last_child().and_downcast::<gtk::Box>() else { return };
+        let Some(texts) = texts_in(&cell) else { return };
         let Some(name) = texts.first_child().filter(|n| n.is::<gtk::Label>()) else { return };
         let f = gtk::Entry::new();
         f.set_text(&e.name);
@@ -835,7 +864,7 @@ impl Tab {
             // a single click on the name of the one marked file renames it
             let on_name = || {
                 let c = g.widget()?.downcast::<gtk::Box>().ok()?;
-                let name = c.last_child().and_downcast::<gtk::Box>()?.first_child()?;
+                let name = texts_in(&c)?.first_child()?;
                 Some(c.pick(x, y, gtk::PickFlags::DEFAULT)? == name && name.is::<gtk::Label>())
             };
             let plain = !g.current_event_state().intersects(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK);
@@ -922,6 +951,10 @@ impl Tab {
             hit.set_visible(false);
             texts.append(&hit);
             c.append(&texts);
+            let marks = hbox(4);
+            marks.set_halign(if kind == "icons" { gtk::Align::Center } else { gtk::Align::End });
+            marks.set_visible(false);
+            c.append(&marks);
             // the full name appears only where it did not fit
             name.set_has_tooltip(true);
             let l = li.downgrade();
@@ -970,6 +1003,9 @@ impl Tab {
                 hit.set_text(&h.text);
                 hit.set_tooltip_text(Some(&h.text));
                 hit.set_attributes(Some(&l));
+            }
+            if let Some(m) = texts.next_sibling().and_downcast::<gtk::Box>() {
+                crate::tagging::marks(&m, &e.tags);
             }
             li.set_accessible_label(&e.name);
             if let Some(h) = tab.fill_icon(&ic, &e, icon_px(&view_of(&tab.dir()))) {
@@ -1028,6 +1064,7 @@ impl Tab {
                 }
                 _ if is_time(id) => 128 + if timed { 42 } else { 0 } + if long && timed { 30 } else { 0 },
                 "type" => 132,
+                "tags" => 150,
                 "details" => 180,
                 "location" => 240,
                 "owner" | "permissions" => 110,
@@ -1057,6 +1094,7 @@ impl Tab {
                     "accessed" if e.more.accessed != 0 => format::date(e.more.accessed, &style, timed),
                     "extension" if !e.is_dir => e.ext().to_uppercase(),
                     "location" => e.path.parent().map_or(String::new(), system::shown),
+                    "tags" => crate::tags::words(&e.tags),
                     "owner" if e.more.mode != 0 => system::owner(e.more.uid),
                     "permissions" if e.more.mode != 0 => format::ltr(&format::mode(e.more.mode)),
                     "type" => tr(if e.is_dir { "k_folder" } else { format::kind(&e.ext()).key }).into(),

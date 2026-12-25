@@ -13,6 +13,10 @@ pub const RECENT: &str = "/klasor:recent";
 pub fn is_recent(p: &Path) -> bool {
     p == Path::new(RECENT)
 }
+/// A list of files from all over, which only looks like a folder.
+pub fn is_list(p: &Path) -> bool {
+    is_recent(p) || crate::tags::of_page(p).is_some()
+}
 /// Files opened lately, here and in other apps, and when: the list that all
 /// apps on the desktop share. `None` if the system is told not to keep one.
 pub fn recent() -> Option<Vec<(PathBuf, i64)>> {
@@ -101,6 +105,9 @@ pub fn title(p: &Path) -> String {
     if let Some(id) = place_of(p) {
         return tr(id).into();
     }
+    if let Some(n) = crate::tags::of_page(p) {
+        return crate::tags::get(n).map_or(n.into(), |t| t.label());
+    }
     if let Some(s) = crate::config::get(|c| c.servers.iter().find(|s| s.path.as_deref() == Some(p)).map(|s| s.name.clone())) {
         return s;
     }
@@ -110,6 +117,9 @@ pub fn title(p: &Path) -> String {
     p.file_name().map_or("/".into(), |s| crate::format::name(&s.to_string_lossy(), true, true))
 }
 pub fn icon_of(p: &Path) -> &'static str {
+    if crate::tags::of_page(p).is_some() {
+        return "l/tag";
+    }
     if p.file_name().is_some_and(|n| crate::pack::is_archive(&n.to_string_lossy())) && p.is_file() {
         return "box";
     }

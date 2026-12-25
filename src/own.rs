@@ -565,7 +565,7 @@ pub fn edit(parent: &gtk::Window, at: Option<usize>, o: Own, then: impl Fn() + '
     };
 }
 /// Moves an action up or down the list.
-pub fn shift(v: &mut [Own], i: usize, by: i32) {
+pub fn shift<T>(v: &mut [T], i: usize, by: i32) {
     let to = i as i32 + by;
     if to >= 0 && (to as usize) < v.len() && i < v.len() {
         v.swap(i, to as usize);

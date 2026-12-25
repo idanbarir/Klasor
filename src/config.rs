@@ -97,6 +97,36 @@ impl Default for Own {
     }
 }
 
+/// A tag that files can have; tags.rs knows which.
+#[derive(Clone, Serialize, Deserialize, Default, PartialEq, Debug)]
+#[serde(default)]
+pub struct Tag {
+    /// As it is written on the files.
+    pub name: String,
+    /// A ready-made one that was not renamed is shown in the user's language.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    /// One of the theme's colours, or "#rrggbb".
+    pub color: Option<String>,
+    /// As in the sidebar; without one it is a dot.
+    pub icon: Option<String>,
+    /// Names it had before, for files that could not be reached then.
+    pub was: Vec<String>,
+    /// Not in the sidebar.
+    pub off: bool,
+}
+impl Tag {
+    pub fn label(&self) -> String {
+        self.key.as_deref().map_or(self.name.clone(), |k| crate::i18n::tr(k).into())
+    }
+}
+/// The ready-made ones: name, its text, colour and icon.
+pub fn ready_tags() -> Vec<Tag> {
+    [("Important", "tg_important", "red", "star"), ("To do", "tg_todo", "orange", "l/list-todo"), ("Waiting", "tg_waiting", "blue", "l/hourglass"), ("Done", "tg_done", "green", "l/check"), ("Personal", "tg_personal", "purple", "heart")]
+        .map(|(n, k, c, i)| Tag { name: n.into(), key: Some(k.into()), color: Some(c.into()), icon: Some(format!("glyph:{i}")), ..Tag::default() })
+        .into()
+}
+
 pub const SIDE_WIDTH: i32 = 206;
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
@@ -163,6 +193,11 @@ pub struct Config {
     pub look_play: bool,
     pub look_facts: bool,
     pub own: Vec<Own>,
+    pub tags: Vec<Tag>,
+    /// Tags beside the names of files.
+    pub tag_marks: bool,
+    /// The list of tags was added to a sidebar from before 0.15.
+    pub knows_tags: bool,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -215,6 +250,9 @@ impl Default for Config {
             look_play: true,
             look_facts: true,
             own: vec![],
+            tags: ready_tags(),
+            tag_marks: true,
+            knows_tags: false,
         }
     }
 }
@@ -228,7 +266,7 @@ impl Config {
 }
 
 /// What the table can show, in the usual order.
-pub const COLUMNS: &[&str] = &["name", "modified", "created", "accessed", "type", "extension", "size", "details", "location", "owner", "permissions"];
+pub const COLUMNS: &[&str] = &["name", "modified", "created", "accessed", "type", "extension", "size", "tags", "details", "location", "owner", "permissions"];
 /// All of them in the user's order. One that the settings do not know yet
 /// stands after the one it usually follows.
 pub fn column_order(saved: &[String]) -> Vec<&'static str> {
@@ -258,6 +296,7 @@ pub fn default_side() -> Vec<Side> {
     v.extend(["home", "recent", "desktop", "documents", "downloads", "pictures", "music", "videos"].map(Side::place));
     v.push(Side::head("drives"));
     v.extend(["disk", "mounts", "trash"].map(Side::place));
+    v.extend([Side::head("tags"), Side::place("tags")]);
     v
 }
 
@@ -265,6 +304,14 @@ pub fn default_side() -> Vec<Side> {
 /// the place it usually follows.
 pub fn show_place(s: &mut Vec<Side>, id: &str, on: bool) {
     let is = |x: &Side, id: &str| x.id.as_deref() == Some(id);
+    if id == "tags" {
+        // their heading comes and goes with them, unless something else is under it
+        if let Some(k) = s.iter().position(|x| x.heading.as_deref() == Some("tags")) {
+            if on || s[k + 1..list_end(s, k)].iter().all(|x| x.off || is(x, id)) {
+                s[k].off = !on;
+            }
+        }
+    }
     if s.iter().any(|x| is(x, id)) {
         return s.iter_mut().filter(|x| is(x, id)).for_each(|x| x.off = !on);
     }
@@ -341,7 +388,36 @@ fn updated(mut c: Config) -> Config {
             show_place(&mut c.side, "recent", true);
         }
     }
+    if !c.knows_tags {
+        c.knows_tags = true;
+        if !c.side.iter().any(|s| s.id.as_deref() == Some("tags")) {
+            c.side.extend([Side::head("tags"), Side::place("tags")]);
+        }
+    }
     c
+}
+/// Which file has which tags; tags.rs reads and fills it.
+fn marks_file() -> Option<PathBuf> {
+    // tests leave the user's own alone
+    (!cfg!(test)).then(|| glib::user_data_dir().join("klasor").join("tags.json"))
+}
+pub fn marks() -> Option<String> {
+    std::fs::read_to_string(marks_file()?).ok()
+}
+pub fn marks_stamp() -> Option<std::time::SystemTime> {
+    std::fs::metadata(marks_file()?).ok()?.modified().ok()
+}
+pub fn keep_marks(s: &str) {
+    if let Some(Err(e)) = marks_file().map(|f| swap_in(&f, s)) {
+        eprintln!("klasor: could not save the tags: {e}");
+    }
+}
+/// Written beside the old file and swapped in, so a crash cannot leave half a file.
+fn swap_in(f: &std::path::Path, s: &str) -> std::io::Result<()> {
+    let tmp = f.with_extension("tmp");
+    std::fs::create_dir_all(f.parent().unwrap())?;
+    std::fs::write(&tmp, s)?;
+    std::fs::rename(&tmp, f)
 }
 pub fn get<R>(f: impl FnOnce(&Config) -> R) -> R {
     CFG.with_borrow(f)
@@ -370,11 +446,7 @@ pub fn keep_icon(p: &std::path::Path) -> Option<PathBuf> {
 }
 fn save() {
     let s = get(|c| serde_json::to_string_pretty(c).unwrap());
-    let f = file();
-    // written beside the old file and swapped in, so a crash cannot leave half a file
-    let tmp = f.with_extension("tmp");
-    let r = std::fs::create_dir_all(f.parent().unwrap()).and_then(|_| std::fs::write(&tmp, s)).and_then(|_| std::fs::rename(&tmp, &f));
-    if let Err(e) = r {
+    if let Err(e) = swap_in(&file(), &s) {
         eprintln!("klasor: could not save settings: {e}");
     }
 }
@@ -416,7 +488,7 @@ mod tests {
         let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
         let o = column_order(&s(&["name", "size", "nonsense", "size", "modified"]));
         assert_eq!(o.len(), COLUMNS.len());
-        assert_eq!(&o[..5], ["name", "size", "details", "location", "owner"]);
+        assert_eq!(&o[..5], ["name", "size", "tags", "details", "location"]);
         let r = reorder(COLUMNS, &s(&["name", "size", "modified", "type"]));
         assert_eq!(&r[..7], ["name", "size", "created", "accessed", "modified", "extension", "type"]);
         assert_eq!(column_order(&r), r);
@@ -444,10 +516,10 @@ mod tests {
     fn recent_files_join_old_settings_once() {
         let old = r#"{"side":[{"heading":"mine"},{"id":"home"},{"id":"music"}]}"#;
         let c = updated(serde_json::from_str(old).unwrap());
-        assert_eq!(ids(&c.side), "MINE home recent music");
+        assert_eq!(ids(&c.side), "MINE home recent music TAGS tags");
         let mut c: Config = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
         c.side.retain(|x| x.id.as_deref() != Some("recent"));
-        assert_eq!(ids(&updated(c).side), "MINE home music", "not again after it was taken out");
+        assert_eq!(ids(&updated(c).side), "MINE home music TAGS tags", "not again after it was taken out");
     }
     #[test]
     fn old_or_partial_settings_still_load() {

@@ -97,6 +97,28 @@ pub fn color(name: &str) -> [f64; 3] {
     [1, 3, 5].map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap_or(0) as f64 / 255.)
 }
 
+/// The CSS class of a colour: one of HUES, or "#rrggbb".
+pub fn hue(c: &str) -> String {
+    format!("hue-{}", c.replace('#', "x"))
+}
+thread_local!(static TRIED: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) });
+/// Lets a colour be seen before it is in the settings.
+pub fn try_color(c: Option<&str>) {
+    if let Some(c) = c.filter(|c| c.starts_with('#')) {
+        TRIED.set(Some(c.into()));
+        crate::window::restyle();
+    }
+}
+/// The colours that the user mixed.
+fn mixed() -> Vec<String> {
+    let mut v: Vec<String> = config::get(|c| c.tags.iter().filter_map(|t| t.color.clone()).chain(c.side.iter().filter_map(|s| s.color.clone())).collect());
+    v.extend(TRIED.with_borrow(|t| t.clone()));
+    // nothing but a colour gets into the style
+    v.retain(|c| c.len() == 7 && c.starts_with('#') && c[1..].bytes().all(|b| b.is_ascii_hexdigit()));
+    v.sort();
+    v.dedup();
+    v
+}
 pub fn css() -> String {
     let (p, text) = config::get(|c| (c.palette.clone(), c.text));
     let d = dark();
@@ -112,7 +134,11 @@ pub fn css() -> String {
     }
     for (n, _) in HUES {
         let c = hex(mark(n, d).unwrap());
-        s += &format!(".klasor button.sw-{n}{{background:{c};}}\n.klasor .hue-{n},.klasor glyph.hue-{n}{{color:{c};}}\n");
+        s += &format!(".klasor button.sw.sw-{n}{{background:{c};}}\n.klasor .hue-{n},.klasor glyph.hue-{n}{{color:{c};}}\n");
+    }
+    for c in mixed() {
+        let n = hue(&c);
+        s += &format!(".klasor .{n},.klasor glyph.{n}{{color:{c};}}\n");
     }
     for p in (80..=180).step_by(5) {
         s += &format!(".klasor .files.t{p}{{font-size:{}px;}}\n.klasor .files.t{p} .small{{font-size:{}px;}}\n", (text * p) as f64 / 100., ((text * p) as f64 * 0.0088).round());

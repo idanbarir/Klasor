@@ -258,7 +258,7 @@ pub fn activate(w: &Rc<Win>, e: &Entry) {
 fn finish(w: &Rc<Win>, paths: Vec<PathBuf>) {
     let p = w.pick.as_ref().unwrap();
     let dir = w.dir();
-    if dir.to_str().is_some() && !system::is_recent(&dir) {
+    if dir.to_str().is_some() && !system::is_list(&dir) {
         config::set(|c| c.pick_dir = Some(dir));
     }
     p.end(Some(p.answer(paths)));

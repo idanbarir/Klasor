@@ -22,6 +22,7 @@ Klasor is meant to need no getting used to: if you have ever used a file manager
 - **Quick look** with Space: PDF, pictures, Word and OpenDocument texts, sheets (XLSX, ODS, CSV) as tables, sound, video and plain text, without opening an app
 - **Your own actions** in the right-click menu: a command, the files it is for, and an icon. Ready-made ones convert pictures, save documents as PDF, join PDF files and more. New files get a free name, and can be taken back with undo
 - Permissions can be changed, for a folder with all that is in it too, and undone. AppImages run on double-click, once you allow it
+- **Tags** for files and folders: ready-made ones, and your own with any name, colour and icon. Find them in the sidebar or by typing `#name` in the search. They stay on a file that is moved, copied or renamed, in the attribute that other file managers use too (`user.xdg.tags`)
 - Photo details: when it was taken, camera, exposure and place; title, artist and cover for music. The date a photo was taken can go into its name when renaming many files
 - **Rename many files at once**: replace text, add text or a date, or number them, with every new name shown before anything happens
 - **What takes up space**: any folder or drive as rectangles by size that you can step into, beside a list from the largest to the smallest
@@ -51,7 +52,7 @@ All of this lives in [`src/ops.rs`](src/ops.rs), with its tests.
 
 ## Next
 
-Tags: a few ready-made ones, and any others with a name, colour and icon of your own.
+Locking files with a password.
 
 ## Install
 

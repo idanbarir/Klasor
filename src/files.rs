@@ -34,12 +34,14 @@ pub struct Entry {
     /// The words in it that were looked for.
     pub hit: Option<Arc<crate::find::Hit>>,
     pub key: glib::FilenameCollationKey,
+    /// Its tags, as they are written on it.
+    pub tags: Vec<String>,
     /// The heading it stands under, when the list is grouped.
     pub group: Option<(i64, String)>,
 }
 impl Entry {
     pub fn same(&self, o: &Entry) -> bool {
-        self.path == o.path && self.size == o.size && self.mtime == o.mtime && self.used == o.used && self.more == o.more && self.is_dir == o.is_dir && self.group == o.group && self.found_in == o.found_in && self.hit == o.hit
+        self.path == o.path && self.size == o.size && self.mtime == o.mtime && self.used == o.used && self.more == o.more && self.is_dir == o.is_dir && self.group == o.group && self.found_in == o.found_in && self.hit == o.hit && self.tags == o.tags
     }
     pub fn ext(&self) -> String {
         if self.is_dir { String::new() } else { format::ext(&self.name) }
@@ -68,11 +70,12 @@ impl Entry {
             let created = m.created().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
             self.more = More { created, accessed: m.atime(), uid: m.uid(), mode: m.mode() };
         }
+        self.tags = crate::tags::read(&self.path, self.is_link);
     }
     /// Something inside an archive; `file` is the archive.
     fn packed(file: &Path, i: &pack::Item) -> Entry {
         let name = i.path.file_name().map_or(String::new(), |s| s.to_string_lossy().into_owned());
-        Entry { key: glib::FilenameCollationKey::from(name.as_str()), name, path: file.join(&i.path), is_dir: i.what == pack::What::Dir, is_link: matches!(i.what, pack::What::Link(_)), size: i.size, mtime: i.mtime, more: More::default(), used: None, found_in: None, hit: None, group: None }
+        Entry { key: glib::FilenameCollationKey::from(name.as_str()), name, path: file.join(&i.path), is_dir: i.what == pack::What::Dir, is_link: matches!(i.what, pack::What::Link(_)), size: i.size, mtime: i.mtime, more: More::default(), used: None, found_in: None, hit: None, tags: vec![], group: None }
     }
     pub fn new(path: PathBuf) -> Entry {
         if let Some(i) = pack::recall(&path) {
@@ -80,7 +83,7 @@ impl Entry {
         }
         let name = path.file_name().map_or("/".into(), |s| s.to_string_lossy().into_owned());
         let is_link = path.is_symlink();
-        let mut e = Entry { key: glib::FilenameCollationKey::from(name.as_str()), name, path, is_dir: false, is_link, size: 0, mtime: 0, more: More::default(), used: None, found_in: None, hit: None, group: None };
+        let mut e = Entry { key: glib::FilenameCollationKey::from(name.as_str()), name, path, is_dir: false, is_link, size: 0, mtime: 0, more: More::default(), used: None, found_in: None, hit: None, tags: vec![], group: None };
         e.stat();
         e
     }
@@ -116,7 +119,7 @@ pub fn load(dir: &Path, stop: &AtomicBool, send: impl Fn(Loaded)) {
     for d in rd.flatten() {
         let name = d.file_name().to_string_lossy().into_owned();
         let t = d.file_type().ok();
-        v.push(Entry { key: glib::FilenameCollationKey::from(name.as_str()), name, path: d.path(), is_dir: t.is_some_and(|t| t.is_dir()), is_link: t.is_some_and(|t| t.is_symlink()), size: 0, mtime: 0, more: More::default(), used: None, found_in: None, hit: None, group: None });
+        v.push(Entry { key: glib::FilenameCollationKey::from(name.as_str()), name, path: d.path(), is_dir: t.is_some_and(|t| t.is_dir()), is_link: t.is_some_and(|t| t.is_symlink()), size: 0, mtime: 0, more: More::default(), used: None, found_in: None, hit: None, tags: vec![], group: None });
     }
     let (start, mut early) = (Instant::now(), false);
     for i in 0..v.len() {
@@ -129,6 +132,7 @@ pub fn load(dir: &Path, stop: &AtomicBool, send: impl Fn(Loaded)) {
         }
         v[i].stat();
     }
+    crate::tags::save();
     send(Loaded::Full(v));
 }
 
@@ -152,6 +156,33 @@ pub fn recent(list: Vec<(PathBuf, i64)>, q: &str, stop: &AtomicBool, send: impl 
             send(Loaded::Names(v.clone()));
         }
     }
+    send(Loaded::Full(v));
+}
+/// Files with all these tags that still exist, of those whose name contains
+/// `q`; below one folder, or from anywhere.
+pub fn tagged(known: &crate::tags::Known, names: &[String], under: Option<&Path>, q: &str, stop: &AtomicBool, send: impl Fn(Loaded)) {
+    let has = matcher(q);
+    let (mut v, start, mut early) = (vec![], Instant::now(), false);
+    for p in known.files(names, under) {
+        if stop.load(Ordering::Relaxed) {
+            return;
+        }
+        if !p.file_name().is_some_and(|n| has(&n.to_string_lossy())) || !crate::ops::exists(&p) {
+            continue;
+        }
+        let mut e = Entry::new(p);
+        // the file knows better than the index
+        if !names.iter().all(|n| known.has(&e.tags, n)) {
+            continue;
+        }
+        e.found_in = e.path.parent().map(crate::system::title);
+        v.push(e);
+        if !early && start.elapsed() > Duration::from_millis(150) {
+            early = true;
+            send(Loaded::Names(v.clone()));
+        }
+    }
+    crate::tags::save();
     send(Loaded::Full(v));
 }
 /// Does a name contain this? Also without vowel points and accents.
@@ -238,6 +269,7 @@ pub fn group(v: &mut [Entry], by: &str, sort: &str, desc: bool, dirs_first: bool
     }
 }
 pub fn sort(v: &mut [Entry], by: &str, desc: bool, dirs_first: bool) {
+    let known = crate::tags::known();
     // for whole folders the kind text only matters by name, so extension order is enough
     v.sort_by(|a, b| {
         let first = if dirs_first { b.is_dir.cmp(&a.is_dir) } else { std::cmp::Ordering::Equal };
@@ -248,6 +280,12 @@ pub fn sort(v: &mut [Entry], by: &str, desc: bool, dirs_first: bool) {
             "owner" => crate::system::owner(a.more.uid).cmp(&crate::system::owner(b.more.uid)),
             "permissions" => (a.more.mode & 0o777).cmp(&(b.more.mode & 0o777)),
             "size" => a.size.cmp(&b.size),
+            // those that have any come first, in the order of the tags
+            "tags" => {
+                let k = |e: &Entry| crate::config::get(|c| c.tags.iter().enumerate().filter(|(_, t)| known.has(&e.tags, &t.name)).map(|x| x.0).collect::<Vec<_>>());
+                let (x, y) = (k(a), k(b));
+                x.is_empty().cmp(&y.is_empty()).then(x.cmp(&y))
+            }
             "type" => {
                 let k = |e: &Entry| if e.is_dir { crate::i18n::tr("k_folder") } else { crate::i18n::tr(format::kind(&e.ext()).key) };
                 k(a).cmp(k(b)).then_with(|| a.ext().cmp(&b.ext()))

@@ -122,7 +122,7 @@ window.klasor.csd{border-radius:12px;}
 .klasor button.pal.on .chip{box-shadow:0 0 0 3px @k_acc;}
 .klasor button.sw{min-width:36px;min-height:36px;padding:0;border-radius:50%;border:2px solid @k_bg;}
 .klasor button.sw.on{box-shadow:0 0 0 3px @k_ink;}
-.klasor button.sw-none{background:@k_line;}
+.klasor button.sw.sw-none{background:@k_line;}
 .klasor checkbutton label{margin:0 6px;}
 .framed{border:1px solid @k_line;border-radius:10px;background:@k_bg;}
 .framed list,.framed listview{background:none;}
@@ -204,3 +204,8 @@ window.klasor.csd{border-radius:12px;}
 .klasor .siderow button{padding:3px;min-height:0;min-width:0;border-radius:6px;color:@k_dim;}
 .klasor .siderow button:hover{background:@k_sel;color:@k_ink;}
 .klasor button.share{padding:8px 12px;}
+.tagpick checkbutton{padding:5px 6px;}.tagpick .field{margin:6px 2px 2px;}
+.tagmark{color:@k_dim;}
+.klasor colorbutton.ownsw>button{min-width:36px;min-height:36px;padding:0;border-radius:50%;border:2px solid @k_bg;}
+.klasor colorbutton.ownsw>button colorswatch{border-radius:50%;min-width:32px;min-height:32px;}
+.klasor colorbutton.ownsw.on>button{box-shadow:0 0 0 3px @k_ink;}

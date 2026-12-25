@@ -39,6 +39,8 @@ pub enum Step {
     Trashed { from: PathBuf, file: PathBuf },
     /// Who may do what with it.
     Mode { path: PathBuf, was: u32, now: u32 },
+    /// The names of its tags.
+    Tags { path: PathBuf, was: Vec<String>, now: Vec<String> },
 }
 /// What is to change in who may do what. None stays as it is.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -323,6 +325,25 @@ fn open_up(p: &Path) {
         let _ = fs::remove_dir(&probe);
     }
 }
+/// Notes that programs left on a file, tags among them. Drives that have no
+/// room for them lose nothing that anyone would call the file.
+fn copy_attrs(from: &Path, to: &Path) {
+    let (Ok(a), Ok(b)) = (cstr(from), cstr(to)) else { return };
+    let (mut names, mut v) = (vec![0u8; 64 << 10], vec![0u8; 64 << 10]);
+    // SAFETY: valid strings, and buffers of the size that is told.
+    let n = unsafe { libc::listxattr(a.as_ptr(), names.as_mut_ptr().cast(), names.len()) };
+    names.truncate(n.max(0) as usize);
+    for k in names.split(|c| *c == 0).filter(|k| k.starts_with(b"user.")) {
+        let Ok(k) = CString::new(k) else { continue };
+        // SAFETY: as above; what is written is what was read.
+        unsafe {
+            let n = libc::getxattr(a.as_ptr(), k.as_ptr(), v.as_mut_ptr().cast(), v.len());
+            if n >= 0 {
+                libc::setxattr(b.as_ptr(), k.as_ptr(), v.as_ptr().cast(), n as usize, 0);
+            }
+        }
+    }
+}
 fn copy_inner(from: &Path, to: &Path, job: &Job, sync: bool) -> Res<()> {
     job.check()?;
     let m = from.symlink_metadata()?;
@@ -336,6 +357,7 @@ fn copy_inner(from: &Path, to: &Path, job: &Job, sync: bool) -> Res<()> {
             let e = e?;
             copy_inner(&e.path(), &to.join(e.file_name()), job, sync)?;
         }
+        copy_attrs(from, to);
         // a drive without permissions (FAT) says no; the files are what matters
         let _ = fs::set_permissions(to, fs::Permissions::from_mode(m.mode() & 0o777));
     } else if t.is_file() {
@@ -353,6 +375,7 @@ fn copy_inner(from: &Path, to: &Path, job: &Job, sync: bool) -> Res<()> {
         if b.metadata()?.len() < m.len() && a.metadata()?.len() == m.len() {
             return Err(io::Error::from(ErrorKind::UnexpectedEof).into());
         }
+        copy_attrs(from, to);
         let _ = b.set_permissions(fs::Permissions::from_mode(m.mode() & 0o777));
         if sync {
             b.sync_all()?;
@@ -981,6 +1004,30 @@ impl Ops {
         }
         bad
     }
+    /// Writes these tags on a file or folder. Nothing in it changes, so this
+    /// is allowed everywhere. Where the drive has no room for them, or the
+    /// file belongs to someone else, only the index has them.
+    pub fn tag(&self, p: &Path, now: &[String]) -> Res<Option<Step>> {
+        let link = p.symlink_metadata()?.is_symlink();
+        let was = crate::tags::read(p, link);
+        if was == now {
+            return Ok(None);
+        }
+        if !link && !crate::system::is_far(p) {
+            let (c, s) = (cstr(p)?, now.join(","));
+            // SAFETY: valid strings, and as many bytes as are told.
+            let r = unsafe {
+                if now.is_empty() { libc::removexattr(c.as_ptr(), crate::tags::ATTR.as_ptr()) } else { libc::setxattr(c.as_ptr(), crate::tags::ATTR.as_ptr(), s.as_ptr().cast(), s.len(), 0) }
+            };
+            let e = io::Error::last_os_error();
+            // old ones that cannot be changed would come back
+            if r != 0 && crate::tags::on_itself(p) {
+                return Err(e.into());
+            }
+        }
+        crate::tags::note(p, now);
+        Ok(Some(Step::Tags { path: p.into(), was, now: now.into() }))
+    }
     fn set_mode(&self, p: &Path, was: u32, now: u32) -> Res<Option<Step>> {
         self.allow(p)?;
         if was == now {
@@ -1004,7 +1051,8 @@ impl Ops {
                 // possibly changed since it was made, so it is not destroyed
                 Step::Made { path } => (path, self.trash(path)),
                 Step::Mode { path, was, now } => (path, self.set_mode(path, *now, *was).map(|_| Step::Mode { path: path.clone(), was: *now, now: *was })),
-                Step::Trashed { from, file } => (from, self.restore(file, job).map(|s| match s {
+                Step::Tags { path, was, .. } => (path, self.tag(path, was).map(|s| s.unwrap_or_else(|| Step::Tags { path: path.clone(), was: was.clone(), now: was.clone() }))),
+                Step::Trashed { from, file } => (from, self.restore(file, job).inspect(|s| crate::tags::follow(std::slice::from_ref(s))).map(|s| match s {
                     Step::Moved { to, .. } => Step::Made { path: to },
                     s => s,
                 })),
@@ -1068,6 +1116,40 @@ mod tests {
         }
     }
     #[test]
+    fn tags_go_along() {
+        let t = T::new();
+        let a = t.put("d/מכתב.txt", "x");
+        let (one, two) = (vec!["חשוב".to_string()], vec!["חשוב".to_string(), "Done".into()]);
+        let s1 = t.o.tag(&a, &one).unwrap().unwrap();
+        assert!(t.o.tag(&a, &one).unwrap().is_none());
+        let s2 = t.o.tag(&a, &two).unwrap().unwrap();
+        assert_eq!(crate::tags::of(&a), two);
+        let kept = crate::tags::on_itself(&a);
+        // a folder gets a new name, then its file goes to the trash and back
+        let m = t.o.rename(&t.p("d"), "e").unwrap();
+        crate::tags::follow(&[m]);
+        let b = t.p("e/מכתב.txt");
+        assert_eq!((crate::tags::of(&b), crate::tags::of(&a)), (two.clone(), vec![]));
+        let x = t.o.trash(&b).unwrap();
+        crate::tags::follow(std::slice::from_ref(&x));
+        assert_eq!(crate::tags::of(&b), Vec::<String>::new());
+        assert!(t.o.undo(&[x], &go()).1.is_empty());
+        assert_eq!(crate::tags::of(&b), two);
+        if kept {
+            let c = t.o.copy(&t.p("e"), &t.dir("dst"), &go()).unwrap();
+            assert_eq!(crate::tags::of(&at(&c).join("מכתב.txt")), two, "a copy has them too");
+        }
+        // an app that saves a new file in the old one's place
+        fs::remove_file(&b).unwrap();
+        fs::write(&b, "y").unwrap();
+        assert_eq!(crate::tags::of(&b), two);
+        let at = |s: &Step| match s { Step::Tags { was, now, .. } => Step::Tags { path: b.clone(), was: was.clone(), now: now.clone() }, _ => panic!() };
+        let (back, bad) = t.o.undo(&[at(&s1), at(&s2)], &go());
+        assert!(bad.is_empty() && crate::tags::of(&b).is_empty() && !crate::tags::on_itself(&b));
+        t.o.undo(&back, &go());
+        assert_eq!(crate::tags::of(&b), two);
+    }
+    #[test]
     fn who_may_do_what() {
         let g = |who, run| Grant { who, run };
         let own = [Some(2), Some(1), Some(0)];
@@ -1127,7 +1209,7 @@ mod tests {
     }
     fn at(s: &Step) -> &Path {
         match s {
-            Step::Made { path } | Step::Mode { path, .. } => path,
+            Step::Made { path } | Step::Mode { path, .. } | Step::Tags { path, .. } => path,
             Step::Moved { to, .. } => to,
             Step::Trashed { file, .. } => file,
         }

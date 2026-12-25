@@ -79,7 +79,7 @@ pub fn open(w: &Rc<Win>, a: &Path, b: &Path) {
     if a == b {
         return w.toast(tr("same_side"));
     }
-    if [a, b].iter().any(|p| system::is_recent(p) || crate::pack::split(p).is_some() || crate::ops::Ops::user().is_trash(p)) {
+    if [a, b].iter().any(|p| system::is_list(p) || crate::pack::split(p).is_some() || crate::ops::Ops::user().is_trash(p)) {
         return w.toast(tr("cmp_folders"));
     }
     let window = css(gtk::Window::new(), "klasor");

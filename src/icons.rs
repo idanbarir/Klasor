@@ -231,6 +231,12 @@ mod imp {
                     cr.scale(z / 24., z / 24.);
                     let mut c = [c.red(), c.green(), c.blue(), c.alpha()].map(|v| v as f64);
                     let mut width = 1.8;
+                    if *name == "dot" {
+                        cr.arc(12., 12., 7., 0., std::f64::consts::TAU);
+                        cr.set_source_rgba(c[0], c[1], c[2], c[3]);
+                        let _ = cr.fill();
+                        return;
+                    }
                     if let Some(n) = name.strip_prefix('+') {
                         // a folder in the given colour, with the symbol on it
                         let bright = c[0] * 0.3 + c[1] * 0.59 + c[2] * 0.11 > 0.62;
@@ -343,7 +349,7 @@ pub fn chosen(spec: &str, size: i32) -> Option<gtk::Widget> {
     if let Some(n) = spec.strip_prefix("glyph:") {
         // "+" puts it on a folder
         let plain = n.strip_prefix('+').unwrap_or(n);
-        let known = plain.strip_prefix("l/").map_or(CHOICE.contains(&plain) || PLACES.contains(&plain), |l| crate::symbols::path(l).is_some());
+        let known = plain == "dot" || plain.strip_prefix("l/").map_or(CHOICE.contains(&plain) || PLACES.contains(&plain), |l| crate::symbols::path(l).is_some());
         return known.then(|| Glyph::sized(n, size).upcast());
     }
     let i = gio::Icon::for_string(spec.strip_prefix("gicon:")?).ok()?;

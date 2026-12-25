@@ -427,28 +427,8 @@ pub fn color(w: &Rc<Win>, k: usize) {
     let d = Dialog::new(&w.window, tr("color"), 420);
     d.body.append(&css(name_label(&sidebar::label_of(&s)), "dim"));
     let pick: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(s.color.clone()));
-    let row = hbox(8);
-    let all: Rc<RefCell<Vec<gtk::Button>>> = Rc::default();
-    for n in std::iter::once(None).chain(theme::HUES.iter().map(|h| Some(h.0))) {
-        let b = css(gtk::Button::new(), &format!("sw sw-{}", n.unwrap_or("none")));
-        let tip = tr(n.unwrap_or("no_color"));
-        b.set_tooltip_text(Some(tip));
-        describe(&b, tip);
-        if s.color.as_deref() == n {
-            b.add_css_class("on");
-        }
-        let (p, a) = (pick.clone(), all.clone());
-        b.connect_clicked(move |b| {
-            a.borrow().iter().for_each(|x| x.remove_css_class("on"));
-            b.add_css_class("on");
-            p.replace(n.map(Into::into));
-        });
-        all.borrow_mut().push(b.clone());
-        row.append(&b);
-    }
-    row.set_margin_top(8);
-    row.set_margin_bottom(8);
-    d.body.append(&row);
+    let p = pick.clone();
+    d.body.append(&colors(s.color.clone(), move |c| { p.replace(c); }));
     let ck = |key: &str, on: bool| {
         let c = gtk::CheckButton::with_label(tr(key));
         c.set_active(on);
@@ -474,24 +454,95 @@ pub fn color(w: &Rc<Win>, k: usize) {
     d.window.present();
 }
 
+/// The colours to choose from, and one that the user mixes.
+pub fn colors(now: Option<String>, then: impl Fn(Option<String>) + Clone + 'static) -> gtk::Box {
+    let row = hbox(8);
+    let all: Rc<RefCell<Vec<gtk::Widget>>> = Rc::default();
+    let mark = {
+        let all = all.clone();
+        move |b: &gtk::Widget| {
+            all.borrow().iter().for_each(|x| x.remove_css_class("on"));
+            b.add_css_class("on");
+        }
+    };
+    for n in std::iter::once(None).chain(theme::HUES.iter().map(|h| Some(h.0))) {
+        let b = css(gtk::Button::new(), &format!("sw sw-{}", n.unwrap_or("none")));
+        let tip = tr(n.unwrap_or("no_color"));
+        b.set_tooltip_text(Some(tip));
+        describe(&b, tip);
+        if now.as_deref() == n {
+            b.add_css_class("on");
+        }
+        let (mark, then) = (mark.clone(), then.clone());
+        b.connect_clicked(move |b| {
+            mark(b.upcast_ref());
+            then(n.map(Into::into));
+        });
+        all.borrow_mut().push(b.clone().upcast());
+        row.append(&b);
+    }
+    let c = gtk::ColorDialog::new();
+    c.set_with_alpha(false);
+    c.set_title(tr("own_color"));
+    let own = css(gtk::ColorDialogButton::new(Some(c)), "ownsw");
+    own.set_tooltip_text(Some(tr("own_color")));
+    describe(&own, tr("own_color"));
+    own.set_valign(gtk::Align::Center);
+    own.set_margin_start(4);
+    match now.as_deref().filter(|c| c.starts_with('#')).and_then(|c| gtk::gdk::RGBA::parse(c).ok()) {
+        Some(c) => {
+            own.set_rgba(&c);
+            own.add_css_class("on");
+        }
+        None => own.set_rgba(&gtk::gdk::RGBA::new(0.55, 0.45, 0.35, 1.)),
+    }
+    all.borrow_mut().push(own.clone().upcast());
+    own.connect_rgba_notify(move |b| {
+        mark(b.upcast_ref());
+        let c = b.rgba();
+        then(Some(theme::hex([c.red(), c.green(), c.blue()].map(|v| v as f64))));
+    });
+    row.append(&own);
+    let l = css(label(tr("other_color")), "dim small");
+    l.set_valign(gtk::Align::Center);
+    row.append(&l);
+    row.set_margin_top(8);
+    row.set_margin_bottom(8);
+    row
+}
+
 /// Picks the icon of a list or of one folder.
 pub fn icon(w: &Rc<Win>, k: usize) {
     let s = config::get(|c| c.side[k].clone());
-    let d = Dialog::new(&w.window, tr("icon"), 640);
+    let usual = if s.heading.is_some() { "head".into() } else { s.id.clone().unwrap_or_else(|| "folder".into()) };
+    let a = w.clone();
+    pick_icon(w.window.upcast_ref(), &sidebar::label_of(&s), &usual, s.icon.clone(), true, move |i| {
+        config::set(|c| {
+            if let Some(s) = c.side.get_mut(k) {
+                s.icon = i;
+            }
+        });
+        a.side_changed();
+    });
+}
+/// Lets the user choose among all icons. `usual` is the one for none, and
+/// `folders` offers symbols on a folder too.
+pub fn pick_icon(parent: &gtk::Window, name: &str, usual: &str, now: Option<String>, folders: bool, then: impl Fn(Option<String>) + 'static) {
+    let d = Dialog::new(parent, tr("icon"), 640);
     let top = hbox(12);
     // what is chosen now, beside the name it will stand next to
     let shown = vbox(0);
     shown.set_size_request(36, 36);
     shown.add_css_class("pickicon");
     top.append(&shown);
-    let name = css(name_label(&sidebar::label_of(&s)), "bold");
+    let name = css(name_label(name), "bold");
     name.set_hexpand(true);
     top.append(&name);
     d.body.append(&top);
     let pick = Rc::new(Picker {
-        usual: if s.heading.is_some() { "head".into() } else { s.id.clone().unwrap_or_else(|| "folder".into()) },
-        now: RefCell::new(s.icon.clone()),
-        folder: Cell::new(s.icon.as_deref().is_some_and(|i| i.starts_with("glyph:+"))),
+        usual: usual.into(),
+        now: RefCell::new(now.clone()),
+        folder: Cell::new(now.as_deref().is_some_and(|i| i.starts_with("glyph:+"))),
         shown,
         find: gtk::Entry::new(),
         list: vbox(4),
@@ -518,7 +569,9 @@ pub fn icon(w: &Rc<Win>, k: usize) {
             if pick.folder.get() == on {
                 b.add_css_class("on");
             }
-            bar.append(&b);
+            if folders {
+                bar.append(&b);
+            }
             b
         })
         .collect();
@@ -545,7 +598,6 @@ pub fn icon(w: &Rc<Win>, k: usize) {
         p.draw();
     });
     pick.draw();
-    let now = s.icon.clone();
     pick.choose(now);
     let show = {
         let p = pick.clone();
@@ -572,7 +624,6 @@ pub fn icon(w: &Rc<Win>, k: usize) {
         });
     }));
     d.body.append(&other);
-    let w = w.clone();
     d.go(tr("ok"), move || {
         let mut chosen = pick.now.borrow().clone();
         // an app's picture may move or vanish with the app, so a copy is kept
@@ -582,12 +633,7 @@ pub fn icon(w: &Rc<Win>, k: usize) {
                 chosen = config::keep_icon(&p).map(|p| format!("gicon:{}", p.to_string_lossy())).or(chosen);
             }
         }
-        config::set(|c| {
-            if let Some(s) = c.side.get_mut(k) {
-                s.icon = chosen.clone();
-            }
-        });
-        w.side_changed();
+        then(chosen);
     });
     d.cancel();
     d.window.present();
@@ -889,6 +935,9 @@ pub fn describe_entry(into: &gtk::Box, e: &Entry, big: bool, scale: i32) -> Arc<
     if let Some(p) = e.path.parent().filter(|p| p.file_name() != Some(std::ffi::OsStr::new("gvfs"))) {
         put(4, tr("location"), system::shown(p));
     }
+    if !crate::tags::words(&e.tags).is_empty() {
+        put(8, tr("tags"), crate::tags::words(&e.tags));
+    }
     if let Some((from, when)) = crate::ops::Ops::user().origin(&e.path) {
         if let Some(d) = from.parent() {
             put(5, tr("from"), format::ltr(&d.to_string_lossy()));
@@ -946,7 +995,7 @@ pub fn describe_entry(into: &gtk::Box, e: &Entry, big: bool, scale: i32) -> Arc<
     stop
 }
 pub fn properties(w: &Rc<Win>, e: &Entry) {
-    if system::is_recent(&e.path) {
+    if system::is_list(&e.path) {
         return;
     }
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -1050,9 +1099,9 @@ fn access(w: &Rc<Win>, p: std::path::PathBuf, mode: u32, is_dir: bool) {
     d.window.present();
 }
 
-const SECTIONS: &[&str] = &["s_look", "s_files", "s_mouse", "s_menu", "s_own", "s_side", "s_apps", "s_keys", "s_about"];
+const SECTIONS: &[&str] = &["s_look", "s_files", "s_mouse", "s_menu", "s_own", "s_tags", "s_side", "s_apps", "s_keys", "s_about"];
 /// Actions of the right-click menu that can be switched off.
-pub const MENU: &[&str] = &["look", "run", "open_with", "open_tab", "open_side", "space", "terminal", "move_to", "copy_to", "extract", "compress", "pin", "copy_path", "delete_perm", "properties"];
+pub const MENU: &[&str] = &["look", "run", "open_with", "open_tab", "open_side", "space", "terminal", "move_to", "copy_to", "extract", "compress", "tag", "pin", "copy_path", "delete_perm", "properties"];
 
 struct Set {
     w: Rc<Win>,
@@ -1115,6 +1164,7 @@ impl Set {
             "s_mouse" => self.mouse(),
             "s_menu" => self.menu(),
             "s_own" => self.own(),
+            "s_tags" => self.tags(),
             "s_apps" => self.apps(),
             "s_keys" => self.keys(),
             "s_about" => self.about(),
@@ -1417,12 +1467,76 @@ impl Set {
         }));
         self.body.append(&h);
     }
+    fn tags(self: &Rc<Self>) {
+        let what = wrap_label(tr("tg_what"));
+        what.set_margin_bottom(10);
+        self.body.append(&what);
+        let all = config::get(|c| c.tags.clone());
+        let (n, known) = (all.len(), crate::tags::known());
+        if n > 0 {
+            let l = css(label(tr("tg_in_side")), "dim small");
+            l.set_halign(gtk::Align::End);
+            self.body.append(&l);
+        }
+        for (i, t) in all.into_iter().enumerate() {
+            let h = css(hbox(6), "setrow");
+            let m = crate::tagging::mark(&t, 20);
+            m.set_margin_end(6);
+            h.append(&m);
+            let v = vbox(1);
+            v.set_hexpand(true);
+            v.append(&name_label(&t.label()));
+            v.append(&css(name_label(&i18n::count("item1", "items", known.files(std::slice::from_ref(&t.name), None).len())), "dim small"));
+            h.append(&v);
+            for (icon, tip, by) in [("up", "ow_up", -1), ("down", "ow_down", 1)] {
+                let s = self.clone();
+                let b = button(icon, None, tr(tip), move || s.change(|c| crate::own::shift(&mut c.tags, i, by)));
+                b.set_sensitive(if by < 0 { i > 0 } else { i + 1 < n });
+                h.append(&b);
+            }
+            let (s, t2) = (self.clone(), t.clone());
+            h.append(&button("ren", None, tr("tg_edit"), move || {
+                let s2 = s.clone();
+                crate::tagging::edit(&s.w, &s.window, Some(t2.clone()), move || s2.later())
+            }));
+            let (s, t2) = (self.clone(), t.clone());
+            h.append(&button("trash", None, tr("tg_remove"), move || {
+                let s2 = s.clone();
+                crate::tagging::remove(&s.w, &s.window, &t2, move || s2.later())
+            }));
+            let w = gtk::Switch::new();
+            w.set_active(!t.off);
+            w.set_valign(gtk::Align::Center);
+            w.set_margin_start(6);
+            describe(&w, &t.label());
+            w.set_tooltip_text(Some(tr("tg_in_side")));
+            let s = self.clone();
+            w.connect_active_notify(move |w| {
+                config::set(|c| if let Some(t) = c.tags.get_mut(i) { t.off = !w.is_active() });
+                s.w.side_changed();
+            });
+            h.append(&w);
+            self.body.append(&h);
+        }
+        let h = css(hbox(0), "bt");
+        h.set_margin_top(16);
+        h.set_margin_bottom(16);
+        let (s, h2) = (self.clone(), h.downgrade());
+        h.append(&button("plus", Some(tr("tg_add")), "", move || if let Some(b) = h2.upgrade().and_then(|h| h.first_child()) {
+            let s2 = s.clone();
+            crate::tagging::add_menu(&s.w, &b, &s.window, move || s2.later());
+        }));
+        self.body.append(&h);
+        let c = config::get(|c| c.clone());
+        self.sw(tr("tg_marks"), c.tag_marks, |c, v| c.tag_marks = v);
+        self.sw(tr("tg_side"), config::has_place(&c.side, "tags"), |c, v| config::show_place(&mut c.side, "tags", v));
+    }
     fn side(self: &Rc<Self>) {
         self.heading(tr("s_places"));
         let side = config::get(|c| c.side.clone());
         for id in config::default_side().into_iter().filter_map(|s| s.id) {
             // not what this computer does not have
-            if id != "mounts" && system::special(&id).is_none() {
+            if id != "mounts" && id != "tags" && system::special(&id).is_none() {
                 continue;
             }
             let own = side.iter().find(|s| s.id.as_deref() == Some(&id)).and_then(|s| s.label.clone());

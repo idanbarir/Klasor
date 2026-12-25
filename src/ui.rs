@@ -94,15 +94,8 @@ pub fn item_if(on: bool, icon: &'static str, text: impl Into<String>, key: &'sta
 }
 /// Shows a menu at a point of `at`.
 pub fn menu(at: &impl IsA<gtk::Widget>, x: f64, y: f64, rows: Vec<Row>) {
-    let Some(root) = at.root().and_then(|r| r.downcast::<gtk::Window>().ok()).and_then(|w| w.child()) else { return };
-    let p = at.compute_point(&root, &gtk::graphene::Point::new(x as f32, y as f32)).unwrap_or(gtk::graphene::Point::zero());
-    let pop = gtk::Popover::new();
-    pop.set_has_arrow(false);
-    pop.set_parent(&root);
-    pop.set_position(gtk::PositionType::Bottom);
-    pop.set_halign(if root.direction() == gtk::TextDirection::Rtl { gtk::Align::End } else { gtk::Align::Start });
-    pop.set_pointing_to(Some(&gdk::Rectangle::new(p.x() as i32, p.y() as i32, 1, 1)));
     let b = vbox(0);
+    let pop = pop_at(at, x, y, &b);
     let (icons, keys) = config::get(|c| (c.menu_icons, c.menu_keys));
     let mut last_sep = true;
     let n = rows.len();
@@ -150,13 +143,28 @@ pub fn menu(at: &impl IsA<gtk::Widget>, x: f64, y: f64, rows: Vec<Row>) {
             }
         }
     }
+    pop.popup();
+}
+/// A box that opens at a point of `at`, for a menu or something like it.
+pub fn pop_at(at: &impl IsA<gtk::Widget>, x: f64, y: f64, b: &gtk::Box) -> gtk::Popover {
+    let pop = gtk::Popover::new();
+    pop.set_has_arrow(false);
+    if let Some(root) = at.root().and_then(|r| r.downcast::<gtk::Window>().ok()).and_then(|w| w.child()) {
+        let p = at.compute_point(&root, &gtk::graphene::Point::new(x as f32, y as f32)).unwrap_or(gtk::graphene::Point::zero());
+        pop.set_parent(&root);
+        pop.set_halign(if root.direction() == gtk::TextDirection::Rtl { gtk::Align::End } else { gtk::Align::Start });
+        pop.set_pointing_to(Some(&gdk::Rectangle::new(p.x() as i32, p.y() as i32, 1, 1)));
+    } else {
+        pop.set_parent(at);
+    }
+    pop.set_position(gtk::PositionType::Bottom);
     // long menus on short windows scroll instead of being cut off
     let s = gtk::ScrolledWindow::new();
     s.set_hscrollbar_policy(gtk::PolicyType::Never);
     s.set_propagate_natural_height(true);
     s.set_propagate_natural_width(true);
     s.set_max_content_height(900);
-    s.set_child(Some(&b));
+    s.set_child(Some(b));
     pop.set_child(Some(&s));
     let before = at.root().and_then(|r| r.focus()).map(|f| f.downgrade());
     pop.connect_closed(move |p| {
@@ -167,7 +175,7 @@ pub fn menu(at: &impl IsA<gtk::Widget>, x: f64, y: f64, rows: Vec<Row>) {
         let p = p.clone();
         glib::idle_add_local_once(move || p.unparent());
     });
-    pop.popup();
+    pop
 }
 pub fn menu_under(w: &impl IsA<gtk::Widget>, rows: Vec<Row>) {
     let x = if w.direction() == gtk::TextDirection::Rtl { w.width() } else { 0 };
