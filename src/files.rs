@@ -24,6 +24,8 @@ pub struct Entry {
     pub name: String,
     pub is_dir: bool,
     pub is_link: bool,
+    /// The folder of a vault.
+    pub vault: bool,
     pub size: u64,
     pub mtime: i64,
     pub more: More,
@@ -41,7 +43,11 @@ pub struct Entry {
 }
 impl Entry {
     pub fn same(&self, o: &Entry) -> bool {
-        self.path == o.path && self.size == o.size && self.mtime == o.mtime && self.used == o.used && self.more == o.more && self.is_dir == o.is_dir && self.group == o.group && self.found_in == o.found_in && self.hit == o.hit && self.tags == o.tags
+        self.path == o.path && self.size == o.size && self.mtime == o.mtime && self.used == o.used && self.more == o.more && self.is_dir == o.is_dir && self.vault == o.vault && self.group == o.group && self.found_in == o.found_in && self.hit == o.hit && self.tags == o.tags
+    }
+    /// What it is, for people; the name of a text.
+    pub fn kind(&self) -> &'static str {
+        if self.vault { "k_vault" } else if self.is_dir { "k_folder" } else { format::kind(&self.ext()).key }
     }
     pub fn ext(&self) -> String {
         if self.is_dir { String::new() } else { format::ext(&self.name) }
@@ -65,6 +71,7 @@ impl Entry {
         // follows links, so a link to a folder opens as a folder
         if let Ok(m) = std::fs::metadata(&self.path).or_else(|_| std::fs::symlink_metadata(&self.path)) {
             self.is_dir = m.is_dir();
+            self.vault = self.is_dir && (crate::vault::is(&self.path) || crate::vault::is_top(&self.path));
             self.size = if m.is_dir() { 0 } else { m.len() };
             self.mtime = m.mtime();
             let created = m.created().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
@@ -75,7 +82,7 @@ impl Entry {
     /// Something inside an archive; `file` is the archive.
     fn packed(file: &Path, i: &pack::Item) -> Entry {
         let name = i.path.file_name().map_or(String::new(), |s| s.to_string_lossy().into_owned());
-        Entry { key: glib::FilenameCollationKey::from(name.as_str()), name, path: file.join(&i.path), is_dir: i.what == pack::What::Dir, is_link: matches!(i.what, pack::What::Link(_)), size: i.size, mtime: i.mtime, more: More::default(), used: None, found_in: None, hit: None, tags: vec![], group: None }
+        Entry { key: glib::FilenameCollationKey::from(name.as_str()), name, path: file.join(&i.path), is_dir: i.what == pack::What::Dir, is_link: matches!(i.what, pack::What::Link(_)), vault: false, size: i.size, mtime: i.mtime, more: More::default(), used: None, found_in: None, hit: None, tags: vec![], group: None }
     }
     pub fn new(path: PathBuf) -> Entry {
         if let Some(i) = pack::recall(&path) {
@@ -83,7 +90,7 @@ impl Entry {
         }
         let name = path.file_name().map_or("/".into(), |s| s.to_string_lossy().into_owned());
         let is_link = path.is_symlink();
-        let mut e = Entry { key: glib::FilenameCollationKey::from(name.as_str()), name, path, is_dir: false, is_link, size: 0, mtime: 0, more: More::default(), used: None, found_in: None, hit: None, tags: vec![], group: None };
+        let mut e = Entry { key: glib::FilenameCollationKey::from(name.as_str()), name, path, is_dir: false, is_link, vault: false, size: 0, mtime: 0, more: More::default(), used: None, found_in: None, hit: None, tags: vec![], group: None };
         e.stat();
         e
     }
@@ -119,7 +126,7 @@ pub fn load(dir: &Path, stop: &AtomicBool, send: impl Fn(Loaded)) {
     for d in rd.flatten() {
         let name = d.file_name().to_string_lossy().into_owned();
         let t = d.file_type().ok();
-        v.push(Entry { key: glib::FilenameCollationKey::from(name.as_str()), name, path: d.path(), is_dir: t.is_some_and(|t| t.is_dir()), is_link: t.is_some_and(|t| t.is_symlink()), size: 0, mtime: 0, more: More::default(), used: None, found_in: None, hit: None, tags: vec![], group: None });
+        v.push(Entry { key: glib::FilenameCollationKey::from(name.as_str()), name, path: d.path(), vault: false, is_dir: t.is_some_and(|t| t.is_dir()), is_link: t.is_some_and(|t| t.is_symlink()), size: 0, mtime: 0, more: More::default(), used: None, found_in: None, hit: None, tags: vec![], group: None });
     }
     let (start, mut early) = (Instant::now(), false);
     for i in 0..v.len() {
@@ -248,7 +255,7 @@ pub fn search(dir: &Path, q: &str, hidden: bool, stop: &AtomicBool, send: impl F
 /// itself is sorted from the oldest; types go by name.
 pub fn group(v: &mut [Entry], by: &str, sort: &str, desc: bool, dirs_first: bool, now: i64) {
     let mut kinds: Vec<&'static str> = vec![];
-    let kind = |e: &Entry| crate::i18n::tr(if e.is_dir { "k_folder" } else { format::kind(&e.ext()).key });
+    let kind = |e: &Entry| crate::i18n::tr(e.kind());
     if by == "type" {
         kinds = v.iter().map(kind).collect();
         kinds.sort_by_key(|k| (dirs_first && *k != crate::i18n::tr("k_folder"), *k));
@@ -287,7 +294,7 @@ pub fn sort(v: &mut [Entry], by: &str, desc: bool, dirs_first: bool) {
                 x.is_empty().cmp(&y.is_empty()).then(x.cmp(&y))
             }
             "type" => {
-                let k = |e: &Entry| if e.is_dir { crate::i18n::tr("k_folder") } else { crate::i18n::tr(format::kind(&e.ext()).key) };
+                let k = |e: &Entry| crate::i18n::tr(e.kind());
                 k(a).cmp(k(b)).then_with(|| a.ext().cmp(&b.ext()))
             }
             _ => a.key.cmp(&b.key),

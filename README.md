@@ -27,6 +27,8 @@ Klasor is meant to need no getting used to: if you have ever used a file manager
 - **Rename many files at once**: replace text, add text or a date, or number them, with every new name shown before anything happens
 - **What takes up space**: any folder or drive as rectangles by size that you can step into, beside a list from the largest to the smallest
 - New folder, copy, cut, paste, move, rename (click a selected name, or F2), trash and restore, all with **undo and redo**
+- **Lock with a password**: right-click files to put them in an encrypted ZIP (AES-256). The originals can go to the trash, once the archive was read back and holds the same
+- **Vaults**: folders whose files and file names are encrypted by [gocryptfs](https://nuetzlich.net/gocryptfs/) (`sudo apt install gocryptfs`). With the password they open like any other folder, and lock again when they are not used. In a synced folder only the encrypted files reach the cloud. Klasor keeps names from a vault out of its settings, tags and the list of recent files; other apps you open the files with may still remember them
 - **Servers**: Windows shares and storage devices (SMB), WebDAV, SFTP and FTP open as folders and stay in the sidebar, connected in one click. Passwords go to the system's keyring only
 - Drives and servers with a button to remove them safely
 - Drag and drop between folders, tabs, the path bar, the sidebar and other programs
@@ -52,7 +54,7 @@ All of this lives in [`src/ops.rs`](src/ops.rs), with its tests.
 
 ## Next
 
-Locking files with a password.
+Getting ready for 1.0.
 
 ## Install
 

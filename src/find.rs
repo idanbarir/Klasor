@@ -516,7 +516,10 @@ pub fn contents(dir: &Path, q: &str, hidden: bool, stop: &Arc<AtomicBool>, seen:
             }
             let Ok(m) = f.metadata() else { continue };
             if m.is_dir() {
-                todo.push_back(f.path());
+                // what lies in a locked vault cannot be read
+                if !crate::vault::is(&f.path()) {
+                    todo.push_back(f.path());
+                }
                 continue;
             }
             let ext = format::ext(&name);

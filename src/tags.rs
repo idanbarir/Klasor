@@ -6,7 +6,7 @@
 
 use crate::config::{self, Tag};
 use crate::ops::Step;
-use crate::system;
+use crate::{system, vault};
 use std::collections::{BTreeMap, HashMap};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -65,7 +65,7 @@ pub fn read(p: &Path, link: bool) -> Vec<String> {
     index(false, |i| match own {
         None => i.map.get(p).cloned().unwrap_or_default(),
         Some(t) => {
-            if i.map.get(p) != Some(&t) && !trashed(p) && (!t.is_empty() || i.map.contains_key(p)) {
+            if i.map.get(p) != Some(&t) && !trashed(p) && !vault::inside(p) && (!t.is_empty() || i.map.contains_key(p)) {
                 if t.is_empty() { i.map.remove(p); } else { i.map.insert(p.into(), t.clone()); }
                 i.changed = true;
             }
@@ -77,6 +77,10 @@ pub fn of(p: &Path) -> Vec<String> {
     read(p, p.is_symlink())
 }
 pub fn note(p: &Path, t: &[String]) {
+    // the names in a vault are nobody's business; the files have their tags
+    if vault::inside(p) {
+        return;
+    }
     index(true, |i| {
         if t.is_empty() { i.map.remove(p); } else { i.map.insert(p.into(), t.into()); }
         i.changed = true;
@@ -96,7 +100,7 @@ pub fn follow(steps: &[Step]) {
         let new = |p: &Path| p.ancestors().find_map(|a| Some((a, *to.get(a)?))).map(|(a, t)| p.strip_prefix(a).ok().filter(|r| !r.as_os_str().is_empty()).map_or(t.to_path_buf(), |r| t.join(r)));
         let went: Vec<_> = i.map.keys().filter_map(|p| Some((p.clone(), new(p)?))).collect();
         i.changed |= !went.is_empty();
-        let went: Vec<_> = went.into_iter().filter_map(|(a, b)| Some((b, i.map.remove(&a)?))).collect();
+        let went: Vec<_> = went.into_iter().filter_map(|(a, b)| Some((b, i.map.remove(&a)?))).filter(|x| !vault::inside(&x.0)).collect();
         i.map.extend(went);
     });
 }

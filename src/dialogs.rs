@@ -861,7 +861,7 @@ pub fn open_with(w: &Rc<Win>, e: &Entry) {
 pub fn describe_entry(into: &gtk::Box, e: &Entry, big: bool, scale: i32) -> Arc<AtomicBool> {
     let stop = Arc::new(AtomicBool::new(false));
     let ic = FileIcon::new(if big { 104 } else { 64 });
-    if e.is_dir { ic.set_dir() } else { ic.set_file(&e.ext(), None) }
+    if e.vault { ic.set_vault() } else if e.is_dir { ic.set_dir() } else { ic.set_file(&e.ext(), None) }
     if thumbs::wanted(e) {
         let (i, e, px) = (ic.downgrade(), e.clone(), if big { 236 } else { 64 });
         glib::spawn_future_local(async move {
@@ -879,7 +879,7 @@ pub fn describe_entry(into: &gtk::Box, e: &Entry, big: bool, scale: i32) -> Arc<
             }
         });
     }
-    let kind = tr(if e.is_dir { "k_folder" } else { format::kind(&e.ext()).key });
+    let kind = tr(e.kind());
     let raw = if e.path.parent().is_none() || system::mounts().iter().any(|m| m.path == e.path) || config::get(|c| c.servers.iter().any(|s| s.path.as_ref() == Some(&e.path))) { system::title(&e.path) } else { system::place_of(&e.path).map(|p| tr(p).to_string()).unwrap_or(format::name(&e.name, e.is_dir, true)) };
     // a short name in one piece starts where the lines below it do, also when
     // it runs the other way
@@ -932,7 +932,9 @@ pub fn describe_entry(into: &gtk::Box, e: &Entry, big: bool, scale: i32) -> Arc<
         put(3, tr("modified"), format::date(e.mtime, &style, true));
     }
     // where the system keeps its servers says nothing
-    if let Some(p) = e.path.parent().filter(|p| p.file_name() != Some(std::ffi::OsStr::new("gvfs"))) {
+    // an open vault is where its encrypted folder is
+    let place = crate::vault::behind(&e.path).unwrap_or(e.path.clone());
+    if let Some(p) = place.parent().filter(|p| p.file_name() != Some(std::ffi::OsStr::new("gvfs"))) {
         put(4, tr("location"), system::shown(p));
     }
     if !crate::tags::words(&e.tags).is_empty() {
@@ -1101,7 +1103,7 @@ fn access(w: &Rc<Win>, p: std::path::PathBuf, mode: u32, is_dir: bool) {
 
 const SECTIONS: &[&str] = &["s_look", "s_files", "s_mouse", "s_menu", "s_own", "s_tags", "s_side", "s_apps", "s_keys", "s_about"];
 /// Actions of the right-click menu that can be switched off.
-pub const MENU: &[&str] = &["look", "run", "open_with", "open_tab", "open_side", "space", "terminal", "move_to", "copy_to", "extract", "compress", "tag", "pin", "copy_path", "delete_perm", "properties"];
+pub const MENU: &[&str] = &["look", "run", "open_with", "open_tab", "open_side", "space", "terminal", "move_to", "copy_to", "extract", "compress", "lock_up", "vl_new", "tag", "pin", "copy_path", "delete_perm", "properties"];
 
 struct Set {
     w: Rc<Win>,
@@ -1287,6 +1289,7 @@ impl Set {
             }
         });
         self.drop(tr("s_archives"), &c.archives, [("extract", "s_ar_extract"), ("look", "s_ar_look"), ("app", "s_ar_app")].map(|(k, t)| (k.into(), tr(t).into())).into(), |c, v| c.archives = v.into());
+        self.drop(tr("s_vault_idle"), &c.vault_idle, [("10m", "vi_10"), ("30m", "vi_30"), ("2h", "vi_120"), ("0", "vi_never")].map(|(k, t)| (k.into(), tr(t).into())).into(), |c, v| c.vault_idle = v.into());
         self.sw(tr("s_check"), c.check_moves, |c, v| c.check_moves = v);
         self.sw(tr("s_tabs"), c.keep_tabs, |c, v| {
             c.keep_tabs = v;
@@ -1536,7 +1539,7 @@ impl Set {
         let side = config::get(|c| c.side.clone());
         for id in config::default_side().into_iter().filter_map(|s| s.id) {
             // not what this computer does not have
-            if id != "mounts" && id != "tags" && system::special(&id).is_none() {
+            if !matches!(id.as_str(), "mounts" | "tags" | "vaults") && system::special(&id).is_none() {
                 continue;
             }
             let own = side.iter().find(|s| s.id.as_deref() == Some(&id)).and_then(|s| s.label.clone());

@@ -893,7 +893,7 @@ impl Tab {
     fn fill_icon(&self, ic: &FileIcon, e: &Entry, px: i32) -> Option<glib::JoinHandle<()>> {
         ic.set_size(px);
         if e.is_dir {
-            ic.set_dir();
+            if e.vault { ic.set_vault() } else { ic.set_dir() }
             return None;
         }
         let app = config::get(|c| c.icons == "app").then(|| system::default_app(e).and_then(|a| a.icon())).flatten();
@@ -1097,7 +1097,7 @@ impl Tab {
                     "tags" => crate::tags::words(&e.tags),
                     "owner" if e.more.mode != 0 => system::owner(e.more.uid),
                     "permissions" if e.more.mode != 0 => format::ltr(&format::mode(e.more.mode)),
-                    "type" => tr(if e.is_dir { "k_folder" } else { format::kind(&e.ext()).key }).into(),
+                    "type" => tr(e.kind()).into(),
                     "size" if !e.is_dir => format::size(e.size),
                     _ => String::new(),
                 });

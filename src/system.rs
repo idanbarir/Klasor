@@ -36,8 +36,8 @@ fn uri(p: &Path) -> Option<glib::GString> {
     glib::filename_to_uri(p, None).ok()
 }
 fn note_recent(p: &Path) {
-    // copies out of an archive are gone tomorrow
-    if keeps_recent() && p.is_file() && !p.starts_with(crate::work::glances()) {
+    // copies out of an archive are gone tomorrow, and a vault keeps its secrets
+    if keeps_recent() && p.is_file() && !p.starts_with(crate::work::glances()) && !crate::vault::inside(p) {
         if let Some(u) = uri(p) {
             gtk::RecentManager::default().add_item(&u);
         }
@@ -114,11 +114,17 @@ pub fn title(p: &Path) -> String {
     if let Some(m) = mounts().into_iter().find(|m| m.path == p) {
         return m.name;
     }
+    if crate::ops::Ops::user().is_trash(p) {
+        return tr("trash").into();
+    }
     p.file_name().map_or("/".into(), |s| crate::format::name(&s.to_string_lossy(), true, true))
 }
 pub fn icon_of(p: &Path) -> &'static str {
     if crate::tags::of_page(p).is_some() {
         return "l/tag";
+    }
+    if crate::vault::is_top(p) {
+        return "l/lock-open";
     }
     if p.file_name().is_some_and(|n| crate::pack::is_archive(&n.to_string_lossy())) && p.is_file() {
         return "box";
@@ -156,6 +162,9 @@ pub fn mounts() -> Vec<Mount> {
 /// A path as people read it: a folder on a server begins with the name of the
 /// server, not with where the system happens to show it.
 pub fn shown(p: &Path) -> String {
+    if let Some(r) = p.strip_prefix(crate::vault::root()).ok().filter(|r| !r.as_os_str().is_empty()) {
+        return crate::format::ltr(&r.to_string_lossy());
+    }
     if !is_far(p) {
         return crate::format::ltr(&p.to_string_lossy());
     }

@@ -8,7 +8,7 @@ use crate::tab::{normal_zoom, set_view, view_of, State, Tab};
 use crate::pick::{self, Kind, Pick};
 use crate::ui::*;
 use crate::ops::Ops;
-use crate::{dialogs, format, icons, keys, pack, sidebar, system, tagging, theme, work};
+use crate::{dialogs, format, icons, keys, pack, sidebar, system, tagging, theme, vault, work};
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib, pango};
 use std::cell::{Cell, RefCell};
@@ -285,6 +285,7 @@ impl Win {
             }
         });
         let me = Rc::downgrade(&w);
+        crate::vault::watch(&w);
         system::watch_recent(move || {
             if let Some(w) = me.upgrade() {
                 w.all().iter().filter(|t| system::is_recent(&t.dir())).for_each(|t| t.load_soon(me.clone()));
@@ -757,7 +758,7 @@ impl Win {
         let mut p = Some(p);
         while let Some(x) = p {
             v.push(x.to_path_buf());
-            if mounts.iter().any(|m| m == x) || matches!(system::place_of(x), Some("home" | "recent" | "trash" | "disk")) || system::is_list(x) {
+            if mounts.iter().any(|m| m == x) || vault::is_top(x) || matches!(system::place_of(x), Some("home" | "recent" | "trash" | "disk")) || system::is_list(x) {
                 break;
             }
             p = x.parent();
@@ -1161,7 +1162,7 @@ impl Win {
             let pv = css(vbox(0), "pv");
             pv.set_margin_bottom(12);
             let ic = icons::FileIcon::new(104);
-            if s[0].is_dir { ic.set_dir() } else { ic.set_file(&s[0].ext(), None) }
+            if s[0].vault { ic.set_vault() } else if s[0].is_dir { ic.set_dir() } else { ic.set_file(&s[0].ext(), None) }
             ic.set_vexpand(true);
             pv.set_vexpand(false);
             pv.append(&ic);
@@ -1236,7 +1237,8 @@ impl Win {
             return;
         }
         // names that are not valid text cannot be written to the settings
-        let text = |p: &PathBuf| p.to_str().is_some();
+        // and those in a vault should not be
+        let text = |p: &PathBuf| p.to_str().is_some() && !vault::inside(p);
         let all: Vec<(PathBuf, Option<PathBuf>)> = self.tabs.borrow().iter().map(|p| { let s = p.sides.borrow(); (s[0].dir(), s.get(1).map(|t| t.dir()).filter(text)) }).collect();
         let on = all.iter().take(self.on.get()).filter(|p| text(&p.0)).count();
         let (tabs, beside): (Vec<_>, Vec<_>) = all.into_iter().filter(|p| text(&p.0)).unzip();
@@ -1334,6 +1336,9 @@ impl Win {
     }
     /// Shows a folder on the other side, which is opened if need be.
     fn open_side(self: &Rc<Self>, dir: &Path) {
+        if vault::is(dir) {
+            return vault::enter(self, dir, |w, at| w.open_side(at));
+        }
         let p = self.pair();
         match p.other() {
             Some(t) => self.go_in(&t, dir),
@@ -1442,6 +1447,9 @@ impl Win {
         if self.pick.is_some() && !self.tabs.borrow().is_empty() {
             return self.go(&p);
         }
+        if vault::is(&p) {
+            return vault::enter(self, &p, move |w, at| w.new_tab(at.into(), front));
+        }
         let t = self.make_tab(p);
         let root = gtk::Paned::new(gtk::Orientation::Horizontal);
         root.set_shrink_start_child(false);
@@ -1507,15 +1515,34 @@ impl Win {
     }
     /// Takes every list that shows this folder, or one in it, home.
     pub fn leave(self: &Rc<Self>, p: &Path) {
+        self.leave_to(p, &glib::home_dir());
+    }
+    /// The same, to another folder. No way leads back into what is gone.
+    pub fn leave_to(self: &Rc<Self>, p: &Path, to: &Path) {
+        self.closed.borrow_mut().retain(|d| !d.starts_with(p));
         for t in self.all() {
-            if t.dir().starts_with(p) {
-                self.go_in(&t, &glib::home_dir());
+            let was = t.dir();
+            if was.starts_with(p) {
+                self.go_in(&t, to);
             }
+            let now = t.dir();
+            // a server that has to be asked first may keep the list where it is
+            if now.starts_with(p) || !t.hist.borrow().iter().any(|d| d.starts_with(p)) {
+                continue;
+            }
+            let before = t.hist.borrow()[..t.at.get()].iter().filter(|d| d.starts_with(p)).count();
+            t.hist.borrow_mut().retain(|d| !d.starts_with(p));
+            t.at.set(t.at.get() - before);
         }
+        self.refresh();
     }
     fn go_in(self: &Rc<Self>, t: &Rc<Tab>, p: &Path) {
         if crate::server::wake(self, p) {
             return;
+        }
+        if vault::is(p) {
+            let t = t.clone();
+            return vault::enter(self, p, move |w, at| w.go_in(&t, at));
         }
         if t.dir() != p || !t.query.borrow().is_empty() {
             t.save_widths();
@@ -1557,6 +1584,8 @@ impl Win {
     }
     fn up(self: &Rc<Self>) {
         let d = self.dir();
+        // out of a vault, to the folder it lies in
+        let d = vault::behind(&d).unwrap_or(d);
         if d.parent().is_some() && !system::is_list(&d) {
             self.go_to_file(&d);
         }
@@ -1723,7 +1752,7 @@ impl Win {
             r.push(item("copy", tr("copy_side"), "Shift+F5", on(|w, _| w.send(true))));
         }
         let packed = has("extract") && s.iter().all(|e| !e.is_dir && pack::is_archive(&e.name));
-        if packed || has("compress") {
+        if packed || has("compress") || has("lock_up") {
             r.push(Row::Sep);
         }
         if packed {
@@ -1733,6 +1762,17 @@ impl Win {
         }
         if has("compress") {
             r.push(item("box", tr("compress"), "", on(|w, _| dialogs::compress(w, w.paths()))));
+        }
+        if has("lock_up") {
+            r.push(item("l/lock-keyhole", tr("lock_up"), "", on(|w, _| vault::zip(w, w.paths()))));
+        }
+        if one && e.vault {
+            r.push(Row::Sep);
+            if let Some(at) = vault::at(&e.path) {
+                let w = self.clone();
+                r.push(item("l/lock", tr("vl_lock"), "", move || vault::lock(&w, &at, |_| {})));
+            }
+            r.push(item("l/key-round", tr("vl_change"), "", on(|w, e| vault::change(w, &e.path))));
         }
         r.extend(crate::own::rows(self, at, x, y, &s, false));
         r.push(Row::Sep);
@@ -1816,6 +1856,12 @@ impl Win {
             r.push(item("nf", tr("new_folder"), "Ctrl+Shift+N", on(work::new_folder)));
             let (w, a) = (self.clone(), at.clone());
             r.push(item("l/file-plus", tr("new_file_menu"), "", move || work::new_file(&w, &a, x, y)));
+            if has("vl_new") && !vault::inside(&self.dir()) && !system::is_far(&self.dir()) {
+                r.push(item("l/lock", tr("vl_new"), "", on(vault::create)));
+            }
+            if let Some((at, w)) = Some(self.dir()).filter(|d| vault::is_top(d)).map(|d| (d, self.clone())) {
+                r.push(item("l/lock", tr("vl_lock"), "", move || vault::lock(&w, &at, |_| {})));
+            }
             r.push(item_if(work::can_paste(&WidgetExt::display(&self.window)), "paste", tr("paste"), "Ctrl+V", on(work::paste)));
         }
         r.push(Row::Sep);

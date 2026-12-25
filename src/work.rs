@@ -9,7 +9,7 @@ use crate::system;
 use crate::ui::*;
 use crate::window::Win;
 use gtk::prelude::*;
-use crate::{pack, pick, tags};
+use crate::{pack, pick, tags, vault};
 use gtk::{gdk, glib};
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
@@ -71,7 +71,7 @@ fn short(p: &Path) -> String {
     let n = p.file_name().map_or("/".into(), |s| s.to_string_lossy().into_owned());
     if n.chars().count() > 60 { format!("{}…", n.chars().take(58).collect::<String>()) } else { n }
 }
-fn why(f: &Fault) -> String {
+pub fn why(f: &Fault) -> String {
     use std::io::ErrorKind::*;
     tr(match f {
         Fault::NoSpace => "f_space",
@@ -86,6 +86,8 @@ fn why(f: &Fault) -> String {
         Fault::Archive(_) => "f_archive",
         Fault::Outside => "f_outside",
         Fault::NoModes => "f_modes",
+        Fault::Closed => "f_closed",
+        Fault::Unlike => "f_unlike",
         Fault::Command(m) => return format!("\n{}", format::isolate(m)),
         Fault::Io(e) => match e.kind() {
             PermissionDenied => "f_denied",
@@ -201,7 +203,13 @@ fn run_at(
         BUSY.with_borrow_mut(|b| b.retain(|x| !Arc::ptr_eq(x, &stop)));
         // a closed channel means the thread broke; the folders still show the truth
         let r = r.unwrap_or_else(|_| Report { steps: vec![], bad: vec![(PathBuf::from("/"), Fault::Io(std::io::Error::other("internal error")))] });
+        let any = !r.steps.is_empty() && config::get(|c| !c.vaults.is_empty());
+        vault::follow(&r.steps);
         then(&w, r);
+        if any {
+            // one may have gone, or come back
+            crate::sidebar::fill(&w);
+        }
         w.files_changed();
         drop(hold);
     });
@@ -228,6 +236,10 @@ type Part = (PathBuf, Vec<PathBuf>);
 /// Where files taken out only to be opened or copied lie for a while.
 pub fn glances() -> PathBuf {
     glib::user_cache_dir().join("klasor/peek")
+}
+/// The same for archives in a vault: in memory, and for this user alone.
+pub fn glances_of_vaults() -> PathBuf {
+    glib::user_runtime_dir().join("klasor-peek")
 }
 fn parts(p: &[PathBuf]) -> Vec<Part> {
     let mut v: Vec<Part> = vec![];
@@ -265,7 +277,7 @@ fn take_out(w: &Rc<Win>, v: Vec<Part>, to: To, pw: Option<String>, then: Taken) 
         let mut r = Report::default();
         for (a, only) in v2 {
             let x = match &to2 {
-                To::Cache => o.glance(&a, &only, &glances(), pw2.as_deref(), j).map(|p| (p.into_iter().map(|path| Step::Made { path }).collect(), vec![])),
+                To::Cache => o.glance(&a, &only, &if vault::inside(&a) { glances_of_vaults() } else { glances() }, pw2.as_deref(), j).map(|p| (p.into_iter().map(|path| Step::Made { path }).collect(), vec![])),
                 To::Beside => o.unpack(&a, &only, a.parent().unwrap(), pw2.as_deref(), j),
                 To::Dir(d) => o.unpack(&a, &only, d, pw2.as_deref(), j),
             };
@@ -338,11 +350,14 @@ fn extract_into(w: &Rc<Win>, v: Vec<Part>) {
     let win = w.clone();
     pick::ask_from(w.window.upcast_ref(), r, move |p| {
         let Some(d) = p.into_iter().next() else { return };
-        let to = d.clone();
-        take_out(&win, v, To::Dir(d), None, Rc::new(move |w, new| {
-            w.toast_undo(&trn("done_unpack_to", format::isolate(&system::title(&to))));
-            w.select_in(&to, new);
-        }));
+        let go = move |w: &Rc<Win>, d: &Path| {
+            let to = d.to_path_buf();
+            take_out(w, v.clone(), To::Dir(d.into()), None, Rc::new(move |w, new| {
+                w.toast_undo(&trn("done_unpack_to", format::isolate(&system::title(&to))));
+                w.select_in(&to, new);
+            }));
+        };
+        if vault::is(&d) { vault::enter(&win, &d, go) } else { go(&win, &d) }
     });
 }
 pub fn extract_to(w: &Rc<Win>, a: Vec<PathBuf>) {
@@ -383,9 +398,71 @@ pub fn compress(w: &Rc<Win>, p: Vec<PathBuf>, name: String, kind: pack::Kind, pw
         complain(w, &r.bad);
     });
 }
+/// Files into an archive with a password; `drop` puts the originals in the
+/// trash once the archive was read back and holds the same.
+pub fn lock_up(w: &Rc<Win>, p: Vec<PathBuf>, name: String, pw: String, drop: bool) {
+    if sealed(w, &p) {
+        return;
+    }
+    let Some(dir) = p.first().and_then(|p| p.parent()).map(|d| d.to_path_buf()) else { return };
+    let all = p.clone();
+    let go = move |w: &Rc<Win>| {
+        let (p, p2, d2, dir, name, pw) = (p.clone(), p.clone(), dir.clone(), dir.clone(), name.clone(), pw.clone());
+        run(w, trn("work_lock", say(&p)), move |stop| p2.iter().map(|p| ops::weigh(p, stop)).sum::<u64>() * if drop { 2 } else { 1 }, move |o, j, _| {
+            let mut r = Report::default();
+            let zip = match o.pack(&p, &dir, &name, pack::Kind::Zip, Some(&pw), j) {
+                Ok(s) => s,
+                Err(e) => {
+                    r.bad.push((dir.join(name), e));
+                    return r;
+                }
+            };
+            let Step::Made { path } = &zip else { return r };
+            let path = path.clone();
+            r.steps.push(zip);
+            if !drop {
+                return r;
+            }
+            match o.holds(&path, &p, &pw, j) {
+                Ok(true) => for x in p {
+                    match o.trash(&x) {
+                        Ok(s) => r.steps.push(s),
+                        Err(e) => r.bad.push((x, e)),
+                    }
+                },
+                Ok(false) => r.bad.push((path, Fault::Unlike)),
+                Err(e) => r.bad.push((path, e)),
+            }
+            r
+        }, move |w, r| {
+            if let Some(Step::Made { path }) = r.steps.first() {
+                w.toast_undo(&trn("lz_done", format::isolate(&short(path))));
+                w.select_in(&d2, vec![path.clone()]);
+            }
+            remember(r.steps);
+            or_for_good(w, r.bad);
+        });
+    };
+    // the originals leave their place
+    if drop { careful(w, &all, go) } else { go(w) }
+}
 
 /// Stops at system folders and asks about sensitive ones before `go`.
 fn careful(w: &Rc<Win>, p: &[PathBuf], go: impl Fn(&Rc<Win>) + 'static) {
+    careful_of(w, p, Rc::new(go))
+}
+fn careful_of(w: &Rc<Win>, p: &[PathBuf], go: Rc<dyn Fn(&Rc<Win>)>) {
+    // an open vault would lose the ground under its feet
+    if let Some(v) = vault::under(p).into_iter().next() {
+        let d = Dialog::ask(&w.window, &trn("vl_first", format::isolate(&vault::name(&v.src))), tr("vl_first_note"));
+        let (w, p) = (w.clone(), p.to_vec());
+        d.go(tr("vl_first_go"), move || {
+            let (p, go) = (p.clone(), go.clone());
+            vault::lock(&w, &v.at, move |w| careful_of(w, &p, go.clone()))
+        });
+        d.cancel();
+        return d.window.present();
+    }
     let o = Ops::user();
     let of = |r: Risk| p.iter().filter(|p| o.risk(p) == r).cloned().collect::<Vec<_>>();
     let never = of(Risk::Never);
@@ -420,7 +497,12 @@ pub fn trash(w: &Rc<Win>, p: Vec<PathBuf>) {
     careful(w, &p, move |w| {
         let (w2, p) = (w.clone(), p2.clone());
         let go = move || trash_now(&w2, p.clone());
-        if config::get(|c| c.ask_trash) {
+        if let Some(v) = vault::among(&p2) {
+            let d = Dialog::ask(&w.window, &trn("vl_trash_ask", format::isolate(&vault::name(&v))), tr("vl_trash_note"));
+            d.go(tr("cancel"), || {});
+            d.button(tr("to_trash"), "", go);
+            d.window.present();
+        } else if config::get(|c| c.ask_trash) {
             let d = Dialog::ask(&w.window, tr("ask_trash"), &say(&p2));
             d.go(tr("to_trash"), go);
             d.cancel();
@@ -490,9 +572,9 @@ fn confirm_delete(w: &Rc<Win>, p: Vec<PathBuf>) {
 /// Last gate before deleting: a sensitive folder has to be typed by name.
 fn confirmed_delete(w: &Rc<Win>, p: Vec<PathBuf>) {
     let o = Ops::user();
-    let Some(s) = p.iter().find(|x| o.risk(x) >= Risk::Careful) else { return delete_now(w, p) };
+    let Some(s) = p.iter().find(|x| o.risk(x) >= Risk::Careful || vault::is(x)) else { return delete_now(w, p) };
     let name = s.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let d = Dialog::ask(&w.window, tr("care"), &trn("care_type", format::isolate(&name)));
+    let d = Dialog::ask(&w.window, tr(if vault::is(s) { "vl_care" } else { "care" }), &trn("care_type", format::isolate(&name)));
     let e = gtk::Entry::new();
     d.body.append(&field(&e));
     d.go(tr("cancel"), || {});
@@ -557,6 +639,10 @@ pub fn transfer(w: &Rc<Win>, src: Vec<PathBuf>, dir: PathBuf, copy: bool) {
     if let Some(t) = tags::of_page(&dir) {
         // dropped on a tag: they get it, and stay where they are
         return tag(w, src, t, true);
+    }
+    if vault::is(&dir) {
+        // into the vault, not among its encrypted files
+        return vault::enter(w, &dir, move |w, at| transfer(w, src.clone(), at.into(), copy));
     }
     if sealed(w, &[dir.join("x")]) || sealed(w, &src) {
         return;
@@ -795,6 +881,7 @@ pub fn rename(w: &Rc<Win>, p: PathBuf, name: String) {
             let Step::Moved { to, .. } = &s else { return };
             let to = to.clone();
             tags::follow(std::slice::from_ref(&s));
+            vault::follow(std::slice::from_ref(&s));
             tags::save();
             // a new folder and its first name are undone together
             let fresh = UNDO.with_borrow(|u| matches!(u.last().map(|l| &l.0[..]), Some([Step::Made { path }]) if *path == p2));

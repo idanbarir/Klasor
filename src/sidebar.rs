@@ -5,7 +5,7 @@ use crate::config::{self, list_end, move_entry, move_list, Side};
 use crate::dialogs;
 use crate::i18n::tr;
 use crate::icons::{self, Glyph};
-use crate::{server, system, tagging, tags, theme};
+use crate::{server, system, tagging, tags, theme, vault};
 use crate::ui::*;
 use crate::window::Win;
 use crate::work;
@@ -141,6 +141,60 @@ fn spot(w: &Rc<Win>, s: server::Spot, hue: Option<String>, here: &Path) -> gtk::
     r
 }
 
+/// A vault: a click opens it, the lock beside an open one closes it.
+fn safe(w: &Rc<Win>, src: PathBuf, at: Option<PathBuf>, hue: Option<String>, here: &Path) -> gtk::Box {
+    let name = vault::name(&src);
+    let (a, s) = (w.clone(), src.clone());
+    let r = line(if at.is_some() { "l/lock-open" } else { "l/lock" }, None, &name, hue, move || a.go(&s));
+    r.set_tooltip_text(Some(&format!("{}\n{}", tr(if at.is_some() { "vl_is_open" } else { "vl_is_locked" }), system::shown(&src))));
+    match &at {
+        Some(p) => {
+            if here == p {
+                r.add_css_class("on");
+            }
+            let (w, p) = (w.clone(), p.clone());
+            let b = button("", None, tr("vl_lock"), move || vault::lock(&w, &p, |_| {}));
+            b.set_child(Some(&Glyph::sized("l/lock", 15)));
+            b.set_valign(gtk::Align::Center);
+            r.append(&b);
+        }
+        None => r.add_css_class("away"),
+    }
+    let w = w.clone();
+    on_click(&r, 3, move |g, _, x, y| {
+        let on = |f: fn(&Rc<Win>, &Path)| {
+            let (w, p) = (w.clone(), src.clone());
+            move || f(&w, &p)
+        };
+        let mut v = vec![item("folder", tr("open"), "", on(|w, p| w.go(p)))];
+        if w.pick.is_none() {
+            v.push(item("plus", tr("open_tab"), "", on(|w, p| w.new_tab(p.into(), true))));
+        }
+        if let Some(at) = &at {
+            let (a, p) = (w.clone(), at.clone());
+            v.push(item("l/lock", tr("vl_lock"), "", move || vault::lock(&a, &p, |_| {})));
+            if let Some(t) = crate::ops::Ops::user().trash_in(at).filter(|_| w.pick.is_none()) {
+                let a = w.clone();
+                v.push(item("trash", tr("vl_trash"), "", move || a.go(&t)));
+            }
+        }
+        v.push(Row::Sep);
+        if w.pick.is_none() {
+            v.push(item("search", tr("vl_where"), "", on(|w, p| w.go_to_file(p))));
+            v.push(item("l/key-round", tr("vl_change"), "", on(vault::change)));
+        }
+        if at.is_none() {
+            v.push(item("x", tr("remove_side"), "", on(|w, p| {
+                config::set(|c| c.vaults.retain(|x| x != p));
+                w.side_changed();
+                w.toast(tr("vl_forgotten"));
+            })));
+        }
+        menu(&g.widget().unwrap(), x, y, v);
+    });
+    r
+}
+
 pub fn fill(w: &Rc<Win>) {
     let ui = w.ui();
     let b = &ui.side;
@@ -192,6 +246,12 @@ pub fn fill(w: &Rc<Win>) {
                 m.append(&spot(w, x, hue(&side, k), &here));
             }
             m
+        } else if s.id.as_deref() == Some("vaults") {
+            let v = vbox(0);
+            for (src, at) in vault::all() {
+                v.append(&safe(w, src, at, hue(&side, k), &here));
+            }
+            v
         } else if s.id.as_deref() == Some("tags") {
             let v = vbox(0);
             for t in tagging::in_side() {
@@ -224,7 +284,7 @@ pub fn fill(w: &Rc<Win>) {
                 r
             }
         };
-        if !matches!(s.id.as_deref(), Some("mounts" | "tags")) {
+        if !matches!(s.id.as_deref(), Some("mounts" | "vaults" | "tags")) {
             let win = w.clone();
             on_click(&c, 3, move |g, _, x, y| context(&win, k, &g.widget().unwrap(), x, y));
         }
@@ -313,6 +373,10 @@ fn context(w: &Rc<Win>, k: usize, at: &gtk::Widget, x: f64, y: f64) {
 }
 
 pub fn pin(w: &Rc<Win>, p: &Path) {
+    // the sidebar would tell its name, and it is there only while the vault is open
+    if vault::inside(p) {
+        return w.toast(tr("vl_no_pin"));
+    }
     config::set(|c| {
         let at = if c.side.first().is_some_and(|s| s.heading.is_some()) { list_end(&c.side, 0) } else { 0 };
         c.side.insert(at, Side::folder(p.into()));
@@ -377,8 +441,8 @@ pub fn accept_drops(w: &Rc<Win>) {
                 if side.get(i)?.off || side[i].id.as_deref() == Some("recent") {
                     return None;
                 }
-                let inner: Vec<gtk::Widget> = if matches!(side.get(i)?.id.as_deref(), Some("mounts" | "tags")) { std::iter::successors(c.first_child(), |c| c.next_sibling()).collect() } else { vec![c.clone()] };
-                let mounts = if inner.len() == 1 && inner[0] == *c { vec![] } else if side[i].id.as_deref() == Some("tags") { tagging::in_side().iter().map(|t| tags::page(&t.name)).collect() } else { system::mounts().into_iter().map(|m| m.path).collect() };
+                let inner: Vec<gtk::Widget> = if matches!(side.get(i)?.id.as_deref(), Some("mounts" | "vaults" | "tags")) { std::iter::successors(c.first_child(), |c| c.next_sibling()).collect() } else { vec![c.clone()] };
+                let mounts = if inner.len() == 1 && inner[0] == *c { vec![] } else if side[i].id.as_deref() == Some("vaults") { vault::all().into_iter().map(|(src, at)| at.unwrap_or(src)).collect() } else if side[i].id.as_deref() == Some("tags") { tagging::in_side().iter().map(|t| tags::page(&t.name)).collect() } else { system::mounts().into_iter().map(|m| m.path).collect() };
                 inner.into_iter().enumerate().find_map(|(n, c)| {
                     let (a, z) = span(&c);
                     let f = (y - a) / (z - a).max(1.);
@@ -453,7 +517,7 @@ pub fn accept_drops(w: &Rc<Win>) {
                 }
             });
         } else if let Ok(l) = v.get::<gdk::FileList>() {
-            let p: Vec<PathBuf> = l.files().into_iter().filter_map(|f| f.path()).filter(|p| p.is_dir()).collect();
+            let p: Vec<PathBuf> = l.files().into_iter().filter_map(|f| f.path()).filter(|p| p.is_dir() && !vault::inside(p)).collect();
             if p.is_empty() {
                 return false;
             }

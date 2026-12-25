@@ -12,7 +12,7 @@
 //! * Every change is recorded as a `Step`, and undoing never destroys data:
 //!   what undo takes away goes to the trash.
 
-use crate::pack;
+use crate::{pack, vault};
 use gtk::glib;
 use std::ffi::{CString, OsStr, OsString};
 use std::fs::{self, File, Metadata};
@@ -92,6 +92,10 @@ pub enum Fault {
     Outside,
     /// The drive does not keep who may do what.
     NoModes,
+    /// The vault this is in was locked.
+    Closed,
+    /// An archive that does not hold what was put in it.
+    Unlike,
     /// What a command of the user's own said when it failed.
     Command(String),
 }
@@ -263,6 +267,22 @@ fn alike(a: &Path, b: &Path, job: &Job) -> Res<bool> {
             return Ok(false);
         }
         (job.bytes)(n as u64);
+    }
+}
+fn same_stream(mut a: impl Read, b: &mut dyn Read) -> Res<bool> {
+    let (mut x, mut y) = (vec![0; 1 << 18], vec![0; 1 << 18]);
+    loop {
+        let n = a.read(&mut x)?;
+        if n == 0 {
+            return Ok(b.read(&mut y)? == 0);
+        }
+        match b.read_exact(&mut y[..n]) {
+            Err(e) if e.kind() == ErrorKind::UnexpectedEof => return Ok(false),
+            r => r?,
+        }
+        if x[..n] != y[..n] {
+            return Ok(false);
+        }
     }
 }
 /// Was anything written in here after `since`? Copies keep the times of their
@@ -443,7 +463,7 @@ impl Ops {
         // a connected drive or server itself: /media/user/DISK, /run/media/user/DISK,
         // /run/user/1000/gvfs/SERVER
         let mount = |base: &str, n: usize| p.starts_with(base) && depth <= n;
-        if mount("/media", 4) || mount("/run", 5) || mount("/mnt", 3) || p.parent().is_some_and(|d| d.file_name() == Some(OsStr::new("gvfs"))) {
+        if mount("/media", 4) || mount("/run", 5) || mount("/mnt", 3) || p.parent().is_some_and(|d| d.file_name() == Some(OsStr::new("gvfs"))) || vault::is_top(&p) || p == vault::root() {
             return Risk::Never;
         }
         if self.standard.contains(&p) {
@@ -469,7 +489,13 @@ impl Ops {
         Risk::Normal
     }
     fn allow(&self, p: &Path) -> Res<()> {
-        if self.risk(p) == Risk::Never { Err(Fault::Protected) } else { Ok(()) }
+        if self.risk(p) == Risk::Never {
+            Err(Fault::Protected)
+        } else if vault::astray(p) {
+            Err(Fault::Closed)
+        } else {
+            Ok(())
+        }
     }
     fn allow_into(&self, dir: &Path) -> Res<()> {
         // the home folder may be filled, though not removed
@@ -742,6 +768,58 @@ impl Ops {
         };
         Ok(Step::Made { path: made().inspect_err(|_| self.drop_temp(&tmp))? })
     }
+    /// Does the locked archive hold these files, all of them and just as they are?
+    pub fn holds(&self, zip: &Path, files: &[PathBuf], pw: &str, job: &Job) -> Res<bool> {
+        let (mut seen, mut same) = (std::collections::HashSet::new(), true);
+        pack::walk(zip, true, Some(pw), job, &mut |i, r| {
+            let mut c = i.path.components();
+            let top = c.next().map(|c| c.as_os_str());
+            let rest = c.as_path();
+            same = match files.iter().find(|f| f.file_name() == top) {
+                None => false,
+                Some(f) => {
+                    let p = if rest.as_os_str().is_empty() { f.clone() } else { f.join(rest) };
+                    let m = p.symlink_metadata()?;
+                    let ok = match &i.what {
+                        pack::What::Dir => m.is_dir(),
+                        pack::What::File => i.locked && m.is_file() && same_stream(File::open(&p)?, r)?,
+                        pack::What::Link(t) => m.is_symlink() && fs::read_link(&p)? == *t,
+                        _ => false,
+                    };
+                    ok && seen.insert(p)
+                }
+            };
+            Ok(same)
+        })?;
+        fn all(p: &Path, seen: &std::collections::HashSet<PathBuf>) -> Res<bool> {
+            if !seen.contains(p) {
+                return Ok(false);
+            }
+            if p.symlink_metadata()?.is_dir() {
+                for e in fs::read_dir(p)? {
+                    if !all(&e?.path(), seen)? {
+                        return Ok(false);
+                    }
+                }
+            }
+            Ok(true)
+        }
+        for f in files {
+            same = same && all(f, &seen)?;
+        }
+        Ok(same)
+    }
+    /// An empty folder for `name` in `root`, to show a vault's files in.
+    pub fn mount_point(&self, root: &Path, name: &OsStr) -> Res<PathBuf> {
+        fs::DirBuilder::new().recursive(true).mode(0o700).create(root)?;
+        // what a vault that closed by itself left behind
+        self.drop_mount_point(&root.join(name));
+        Ok(placed(root, name, true, |p| fs::DirBuilder::new().mode(0o700).create(p))?)
+    }
+    /// Removes it again; only if it is empty and nothing is shown in it.
+    pub fn drop_mount_point(&self, p: &Path) {
+        let _ = fs::remove_dir(p);
+    }
     /// Takes an archive apart in `dir`. Several things at its top get a folder
     /// of their own, one thing does not. With `only`, those items alone, side
     /// by side. Also returns the names that led outside and were left out.
@@ -888,6 +966,10 @@ impl Ops {
     pub fn is_trash(&self, dir: &Path) -> bool {
         self.info_of(&dir.join("x")).is_some()
     }
+    /// Where the deleted files of a drive are, if it has any.
+    pub fn trash_in(&self, top: &Path) -> Option<PathBuf> {
+        Some(top.join(format!(".Trash-{}/files", uid()))).filter(|p| fs::read_dir(p).is_ok_and(|mut d| d.next().is_some()))
+    }
     /// The trash for a file, and the top folder that its notes are relative to.
     fn trash_for(&self, p: &Path) -> Res<(PathBuf, Option<PathBuf>)> {
         let dir = p.parent().ok_or(Fault::Protected)?;
@@ -963,6 +1045,7 @@ impl Ops {
         let (to, _) = self.origin(file).ok_or(io::Error::from(ErrorKind::NotFound))?;
         let info = self.info_of(file);
         let dir = to.parent().ok_or(Fault::Protected)?;
+        self.allow_into(dir)?;
         fs::create_dir_all(dir)?;
         let s = self.move_as(file, dir, file_name(&to)?, job)?;
         if let Some(i) = info {
@@ -1066,6 +1149,7 @@ impl Ops {
     }
     fn back(&self, now: &Path, was: &Path, job: &Job) -> Res<Step> {
         let dir = was.parent().ok_or(Fault::Protected)?;
+        self.allow_into(dir)?;
         fs::create_dir_all(dir)?;
         self.move_as(now, dir, file_name(was)?, job)
     }
@@ -1361,6 +1445,25 @@ mod tests {
         t.put("c/c/f", "deep");
         assert!(matches!(t.o.replace(&t.p("c/c"), &t.w(), false, false, &mut s, &go()), Err(Fault::Inside)));
         assert!(t.p("c/c/f").exists());
+    }
+    #[test]
+    fn locked_archives_are_checked() {
+        let t = T::new();
+        let a = sample(&t);
+        t.put("b.txt", "two");
+        let files = [a.clone(), t.p("b.txt")];
+        let s = t.o.pack(&files, &t.w(), "x.zip", pack::Kind::Zip, Some("סוד"), &go()).unwrap();
+        assert!(t.o.holds(at(&s), &files, "סוד", &go()).unwrap());
+        assert!(matches!(t.o.holds(at(&s), &files, "no", &go()), Err(Fault::Password)));
+        // changed, or added, after it was packed
+        t.put("b.txt", "TWO");
+        assert!(!t.o.holds(at(&s), &files, "סוד", &go()).unwrap());
+        t.put("b.txt", "two");
+        fs::write(a.join("new"), "").unwrap();
+        assert!(!t.o.holds(at(&s), &files, "סוד", &go()).unwrap());
+        // one without a password is not locked
+        let s = t.o.pack(&files, &t.w(), "y.zip", pack::Kind::Zip, None, &go()).unwrap();
+        assert!(!t.o.holds(at(&s), &files, "סוד", &go()).unwrap());
     }
     #[test]
     fn told_apart() {

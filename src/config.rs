@@ -198,6 +198,11 @@ pub struct Config {
     pub tag_marks: bool,
     /// The list of tags was added to a sidebar from before 0.15.
     pub knows_tags: bool,
+    /// Folders that are vaults, for the sidebar.
+    pub vaults: Vec<PathBuf>,
+    /// How long an open one may stay unused before it locks: "30m", or "0".
+    pub vault_idle: String,
+    pub knows_vaults: bool,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -253,6 +258,9 @@ impl Default for Config {
             tags: ready_tags(),
             tag_marks: true,
             knows_tags: false,
+            vaults: vec![],
+            vault_idle: "30m".into(),
+            knows_vaults: false,
         }
     }
 }
@@ -295,7 +303,7 @@ pub fn default_side() -> Vec<Side> {
     let mut v = vec![Side::head("my"), Side::head("places")];
     v.extend(["home", "recent", "desktop", "documents", "downloads", "pictures", "music", "videos"].map(Side::place));
     v.push(Side::head("drives"));
-    v.extend(["disk", "mounts", "trash"].map(Side::place));
+    v.extend(["disk", "mounts", "vaults", "trash"].map(Side::place));
     v.extend([Side::head("tags"), Side::place("tags")]);
     v
 }
@@ -388,6 +396,10 @@ fn updated(mut c: Config) -> Config {
             show_place(&mut c.side, "recent", true);
         }
     }
+    if !c.knows_vaults {
+        c.knows_vaults = true;
+        show_place(&mut c.side, "vaults", true);
+    }
     if !c.knows_tags {
         c.knows_tags = true;
         if !c.side.iter().any(|s| s.id.as_deref() == Some("tags")) {
@@ -445,7 +457,15 @@ pub fn keep_icon(p: &std::path::Path) -> Option<PathBuf> {
     Some(to)
 }
 fn save() {
-    let s = get(|c| serde_json::to_string_pretty(c).unwrap());
+    let secret = |k: &str| crate::vault::inside(std::path::Path::new(k));
+    let s = get(|c| if c.views.keys().any(|k| secret(k)) {
+        // names of folders in a vault stay in it
+        let mut c = c.clone();
+        c.views.retain(|k, _| !secret(k));
+        serde_json::to_string_pretty(&c).unwrap()
+    } else {
+        serde_json::to_string_pretty(c).unwrap()
+    });
     if let Err(e) = swap_in(&file(), &s) {
         eprintln!("klasor: could not save settings: {e}");
     }
@@ -516,10 +536,10 @@ mod tests {
     fn recent_files_join_old_settings_once() {
         let old = r#"{"side":[{"heading":"mine"},{"id":"home"},{"id":"music"}]}"#;
         let c = updated(serde_json::from_str(old).unwrap());
-        assert_eq!(ids(&c.side), "MINE home recent music TAGS tags");
+        assert_eq!(ids(&c.side), "MINE home recent music vaults TAGS tags");
         let mut c: Config = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
         c.side.retain(|x| x.id.as_deref() != Some("recent"));
-        assert_eq!(ids(&updated(c).side), "MINE home music TAGS tags", "not again after it was taken out");
+        assert_eq!(ids(&updated(c).side), "MINE home music vaults TAGS tags", "not again after it was taken out");
     }
     #[test]
     fn old_or_partial_settings_still_load() {

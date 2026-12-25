@@ -39,6 +39,7 @@ mod theme;
 mod thumbs;
 mod ui;
 mod window;
+mod vault;
 mod work;
 
 use gtk::prelude::*;
@@ -116,7 +117,11 @@ fn show(app: &gtk::Application, v: Vec<(gio::File, Look)>) {
         // a second window starts empty, not as a copy of the first
         let first = WINS.with_borrow(|w| w.is_empty());
         if first {
-            std::thread::spawn(|| ops::Ops::user().forget_glances(&work::glances()));
+            std::thread::spawn(|| {
+                let o = ops::Ops::user();
+                o.forget_glances(&work::glances());
+                o.forget_glances(&work::glances_of_vaults())
+            });
         }
         let w = window::Win::new(app, first, asked);
         WINS.with_borrow_mut(|v| v.push(w.clone()));

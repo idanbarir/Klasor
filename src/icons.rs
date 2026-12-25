@@ -128,10 +128,19 @@ pub fn logo(size: i32, scale: i32) -> gtk::Image {
     i.set_pixel_size(size);
     i
 }
-fn draw_folder(cr: &cairo::Context) {
+fn draw_folder(cr: &cairo::Context, vault: bool) {
     let c = theme::colors();
     fill(cr, "M5 14a4 4 0 0 1 4-4h15l6 7h25a4 4 0 0 1 4 4v29H5z", c.folder_back);
     fill(cr, "M5 25h54v25a4 4 0 0 1-4 4H9a4 4 0 0 1-4-4z", c.folder);
+    if vault {
+        let k = c.folder_back.map(|v| v * 0.55);
+        cr.set_source_rgb(k[0], k[1], k[2]);
+        cr.rectangle(23., 37., 18., 13.);
+        let _ = cr.fill();
+        path(cr, "M27 38v-4a5 5 0 0 1 10 0v4");
+        cr.set_line_width(3.2);
+        let _ = cr.stroke();
+    }
 }
 fn draw_file(cr: &cairo::Context, kind: Kind, label: &str) {
     let dark = theme::dark();
@@ -273,6 +282,7 @@ mod imp {
     pub struct FileIcon {
         pub size: Cell<i32>,
         pub dir: Cell<bool>,
+        pub vault: Cell<bool>,
         pub what: RefCell<Option<(Kind, String)>>,
         pub thumb: RefCell<Option<gdk::Texture>>,
         pub app: RefCell<Option<gio::Icon>>,
@@ -317,7 +327,7 @@ mod imp {
             }
             let what = self.what.borrow();
             let key = match &*what {
-                _ if self.dir.get() => "/".to_string(),
+                _ if self.dir.get() => if self.vault.get() { "/lock" } else { "/" }.to_string(),
                 Some((k, l)) => format!("{}{l}", k.key),
                 None => return,
             };
@@ -326,7 +336,7 @@ mod imp {
                     cr.scale(z / 64., z / 64.);
                     match &*what {
                         Some((k, l)) if !self.dir.get() => draw_file(cr, *k, l),
-                        _ => draw_folder(cr),
+                        _ => draw_folder(cr, self.vault.get()),
                     }
                 })
             });
@@ -401,9 +411,15 @@ impl FileIcon {
     pub fn set_dir(&self) {
         let i = self.imp();
         i.dir.set(true);
+        i.vault.set(false);
         i.thumb.take();
         i.app.take();
         self.queue_draw();
+    }
+    /// A folder with a lock on it.
+    pub fn set_vault(&self) {
+        self.set_dir();
+        self.imp().vault.set(true);
     }
     pub fn set_file(&self, ext: &str, app: Option<gio::Icon>) {
         let i = self.imp();
