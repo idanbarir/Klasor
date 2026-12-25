@@ -17,11 +17,13 @@ Klasor is meant to need no getting used to: if you have ever used a file manager
 - **Recent files** in the sidebar, by day, from Klasor and other apps, with a way to their folders
 - **New file** from a blank (text, Word, Excel, PowerPoint, Markdown; right to left in Hebrew) or from your own templates folder
 - **Two folders side by side** in any tab, with dragging, copying and moving between them; split tabs come back when Klasor opens again
+- **Compare two folders** and everything inside them: what is missing, what is newer, and copying it over in one click. A newer file is never replaced by an older one, and what is replaced goes to the trash
 - **Quick look** with Space: PDF, pictures, Word and OpenDocument texts, and plain text, without opening an app
 - **Rename many files at once**: replace text, add text or a date, or number them, with every new name shown before anything happens
 - **What takes up space**: any folder or drive as rectangles by size that you can step into, beside a list from the largest to the smallest
 - New folder, copy, cut, paste, move, rename (click a selected name, or F2), trash and restore, all with **undo and redo**
 - Drag and drop between folders, tabs, the path bar, the sidebar and other programs
+- Right-click any folder in the path bar: open it in a terminal, a new tab or the other side, or copy its path
 - Clear file icons that say what a file is, or the icons of the apps that open them
 - An information panel with previews, page and word counts, dimensions and lengths
 - Search in a folder and everything inside it, by name or **inside the files**: Word, OpenDocument, PDF, spreadsheets, slides, e-books and plain text. Vowel points, accents and letter case make no difference, and Quick look opens where the words are
@@ -73,6 +75,7 @@ cargo run --release
 | Ctrl+F, Ctrl+Shift+F | Search by name, search inside files |
 | F3 | Two sides, or back to one |
 | Tab | To the other side |
+| Shift+F3 | Compare the two sides |
 | Shift+F5, Shift+F6 | Copy, move to the other side |
 | Delete, Shift+Delete | Trash, delete for good |
 | Ctrl+scroll, Ctrl+plus, Ctrl+minus, Ctrl+0 | Larger or smaller files and text, back to normal |

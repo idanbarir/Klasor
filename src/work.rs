@@ -124,6 +124,16 @@ fn run(
     f: impl FnOnce(&Ops, &Job, u64) -> Report + Send + 'static,
     then: impl FnOnce(&Rc<Win>, Report) + 'static,
 ) {
+    run_at(w, &w.jobs, title, total, f, then)
+}
+fn run_at(
+    w: &Rc<Win>,
+    jobs: &gtk::Box,
+    title: String,
+    total: impl FnOnce(&AtomicBool) -> u64 + Send + 'static,
+    f: impl FnOnce(&Ops, &Job, u64) -> Report + Send + 'static,
+    then: impl FnOnce(&Rc<Win>, Report) + 'static,
+) {
     let stop = Arc::new(AtomicBool::new(false));
     let (done, all) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
     BUSY.with_borrow_mut(|b| b.push(stop.clone()));
@@ -154,7 +164,7 @@ fn run(
     line.append(&bar);
     line.set_size_request(320, -1);
     let running = Rc::new(Cell::new(true));
-    let (r2, box_, line2) = (running.clone(), w.jobs.clone(), line.clone());
+    let (r2, box_, line2) = (running.clone(), jobs.clone(), line.clone());
     let begun = std::time::Instant::now();
     glib::timeout_add_local(std::time::Duration::from_millis(120), move || {
         if !r2.get() {
@@ -171,14 +181,14 @@ fn run(
         }
         glib::ControlFlow::Continue
     });
-    let w = w.clone();
+    let (w, jobs) = (w.clone(), jobs.clone());
     glib::spawn_future_local(async move {
         let r = rx.recv().await;
         running.set(false);
         if line.parent().is_some() {
-            w.jobs.remove(&line);
+            jobs.remove(&line);
         }
-        w.jobs.set_visible(w.jobs.first_child().is_some());
+        jobs.set_visible(jobs.first_child().is_some());
         BUSY.with_borrow_mut(|b| b.retain(|x| !Arc::ptr_eq(x, &stop)));
         // a closed channel means the thread broke; the folders still show the truth
         let r = r.unwrap_or_else(|_| Report { steps: vec![], bad: vec![(PathBuf::from("/"), Fault::Io(std::io::Error::other("internal error")))] });
@@ -570,6 +580,76 @@ pub fn transfer(w: &Rc<Win>, src: Vec<PathBuf>, dir: PathBuf, copy: bool) {
         careful(w, &src, move |w| go(w, s2.clone()))
     }
 }
+/// One thing to bring into a folder, and whether what has its name there goes
+/// to the trash for it.
+pub struct Bring {
+    pub from: PathBuf,
+    pub into: PathBuf,
+    pub replace: bool,
+}
+fn bring_in(o: &Ops, v: Vec<Bring>, copy: bool, j: &Job, r: &mut Report) {
+    for Bring { from: x, into: dir, replace } in v {
+        if j.stop.load(Ordering::Relaxed) {
+            r.bad.push((x, Fault::Stopped));
+            break;
+        }
+        let there = x.file_name().map(|n| dir.join(n)).filter(|t| replace && ops::exists(t));
+        if let Some(t) = there {
+            // never replace a folder with something from inside it
+            if x.starts_with(&t) {
+                r.bad.push((x, Fault::Inside));
+                continue;
+            }
+            match o.trash(&t) {
+                Ok(s) => r.steps.push(s),
+                Err(e) => {
+                    r.bad.push((t, e));
+                    continue;
+                }
+            }
+        }
+        match if copy { o.copy(&x, &dir, j) } else { o.move_to(&x, &dir, j) } {
+            Ok(s) => r.steps.push(s),
+            Err(e) => {
+                let stopped = matches!(e, Fault::Stopped);
+                // the old file must not end up in the trash for nothing
+                if replace && matches!(r.steps.last(), Some(Step::Trashed { from, .. }) if from.file_name() == x.file_name()) {
+                    let s = r.steps.pop().unwrap();
+                    let calm = AtomicBool::new(false);
+                    r.bad.extend(o.undo(&[s], &Job { stop: &calm, bytes: &|_| {} }).1);
+                }
+                r.bad.push((x, e));
+                if stopped {
+                    break;
+                }
+            }
+        }
+    }
+}
+/// Copies differences from one folder to another that is like it. The jobs are
+/// shown in `at`, the window that asked.
+pub fn bring(w: &Rc<Win>, at: &gtk::Box, v: Vec<Bring>, name: &str) {
+    let old: Vec<PathBuf> = v.iter().filter(|b| b.replace).filter_map(|b| Some(b.into.join(b.from.file_name()?))).collect();
+    let (v, at, name) = (Cell::new(v), at.clone(), name.to_string());
+    careful(w, &old, move |w| {
+        let (v, name) = (v.take(), name.clone());
+        let from: Vec<PathBuf> = v.iter().map(|b| b.from.clone()).collect();
+        run_at(w, &at, trn("work_copy", say(&from)), move |stop| from.iter().map(|p| ops::weigh(p, stop)).sum(), move |o, j, total| {
+            let mut r = Report::default();
+            match v.first().map(|b| b.into.clone()) {
+                Some(d) if total > 0 && ops::free_space(&d).is_some_and(|f| f < total) => r.bad.push((d, Fault::NoSpace)),
+                _ => bring_in(o, v, true, j, &mut r),
+            }
+            r
+        }, move |w, r| {
+            if r.steps.iter().any(|s| matches!(s, Step::Made { .. })) {
+                w.toast_undo(&trn("done_copy", format::isolate(&name)));
+            }
+            remember(r.steps);
+            complain(w, &r.bad);
+        });
+    });
+}
 fn transfer_now(w: &Rc<Win>, src: Vec<PathBuf>, dir: PathBuf, copy: bool, replace: bool) {
     let title = trn(if copy { "work_copy" } else { "work_move" }, say(&src));
     let (s2, d2) = (src.clone(), dir.clone());
@@ -583,43 +663,8 @@ fn transfer_now(w: &Rc<Win>, src: Vec<PathBuf>, dir: PathBuf, copy: bool, replac
             r.bad.push((dir, Fault::NoSpace));
             return r;
         }
-        for x in src {
-            if j.stop.load(Ordering::Relaxed) {
-                r.bad.push((x, Fault::Stopped));
-                break;
-            }
-            let there = x.file_name().map(|n| dir.join(n)).filter(|t| replace && x.parent() != Some(&dir) && ops::exists(t));
-            if let Some(t) = there {
-                // never replace a folder with something from inside it
-                if x.starts_with(&t) {
-                    r.bad.push((x, Fault::Inside));
-                    continue;
-                }
-                match o.trash(&t) {
-                    Ok(s) => r.steps.push(s),
-                    Err(e) => {
-                        r.bad.push((t, e));
-                        continue;
-                    }
-                }
-            }
-            match if copy { o.copy(&x, &dir, j) } else { o.move_to(&x, &dir, j) } {
-                Ok(s) => r.steps.push(s),
-                Err(e) => {
-                    let stopped = matches!(e, Fault::Stopped);
-                    // the old file must not end up in the trash for nothing
-                    if replace && matches!(r.steps.last(), Some(Step::Trashed { from, .. }) if from.file_name() == x.file_name()) {
-                        let s = r.steps.pop().unwrap();
-                        let calm = AtomicBool::new(false);
-                        r.bad.extend(o.undo(&[s], &Job { stop: &calm, bytes: &|_| {} }).1);
-                    }
-                    r.bad.push((x, e));
-                    if stopped {
-                        break;
-                    }
-                }
-            }
-        }
+        let all = src.into_iter().map(|from| Bring { replace: replace && from.parent() != Some(&dir), into: dir.clone(), from }).collect();
+        bring_in(o, all, copy, j, &mut r);
         r
     }, move |w, r| {
         let new: Vec<PathBuf> = r.steps.iter().filter_map(|s| match s { Step::Made { path } => Some(path), Step::Moved { to, .. } => Some(to), _ => None }).cloned().collect();

@@ -168,7 +168,8 @@ impl Win {
                 p.on.set(0);
             }
         }
-        if on > 0 {
+        if !w.tabs.borrow().is_empty() {
+            // also for the first tab, which was shown before its other side came
             w.on.set(on);
             w.show_tab();
         }
@@ -766,11 +767,36 @@ impl Win {
             let b = button("", Some(&system::title(&p)), "", move || { w.go(&p2); w.tab().focus() });
             let p3 = p.clone();
             work::accept(self, &b, true, move || Some(p3.clone()).filter(|p| !system::is_recent(p)));
+            let w = self.clone();
+            on_click(&b, 3, move |g, _, x, y| w.crumb_menu(&g.widget().unwrap(), x, y, &p));
             if i + 1 == n {
                 b.add_css_class("bold");
             }
             ui.crumbs.append(&b);
         }
+    }
+    /// What can be done with a folder of the path, without going there.
+    fn crumb_menu(self: &Rc<Self>, at: &gtk::Widget, x: f64, y: f64, p: &Path) {
+        if system::is_recent(p) {
+            return;
+        }
+        let on = |f: fn(&Rc<Win>, &Path)| {
+            let (w, p) = (self.clone(), p.to_path_buf());
+            move || f(&w, &p)
+        };
+        let mut r = vec![item("folder", tr("open"), "", on(|w, p| w.go(p)))];
+        // inside an archive there is no folder that other programs could see
+        let real = p.is_dir();
+        if self.pick.is_none() {
+            r.push(item("plus", tr("open_tab"), "", on(|w, p| w.new_tab(p.into(), true))));
+            r.push(item("split", tr("open_side"), "", on(|w, p| w.open_side(p))));
+            r.push(item_if(real, "term", tr("terminal"), "", on(|w, p| w.terminal(p))));
+            r.push(item_if(real, "space", tr("space"), "", on(|w, p| crate::space::open(w, p))));
+        }
+        r.push(Row::Sep);
+        r.push(item("link", tr("copy_path"), "", on(|w, p| w.copy_path(p))));
+        r.push(item_if(real, "pin", tr("pin"), "", on(sidebar::pin)));
+        menu(at, x, y, r);
     }
     fn edit_path(self: &Rc<Self>) {
         let ui = self.ui();
@@ -823,12 +849,18 @@ impl Win {
         e.add_controller(f);
     }
 
+    /// How short the toolbar must be. Two sides bring buttons of their own.
+    fn slim(&self) -> u8 {
+        let (x, more) = (&self.window, if self.other().is_some() { 130 } else { 0 });
+        slimness(if x.is_maximized() { x.width() } else { x.default_width() } - more, self.pick.is_some())
+    }
     fn draw_actions(self: &Rc<Self>) {
         let ui = self.ui();
         clear(&ui.act);
         ui.needs.borrow_mut().clear();
         let v = view_of(&self.dir());
-        let slim = self.narrow.get();
+        let slim = self.slim();
+        self.narrow.set(slim);
         let b = |icon: &str, text: &str, key: &str, side: bool, f: fn(&Rc<Win>)| {
             let w = self.clone();
             let tip = if key.is_empty() { text.to_string() } else { format!("{text} ({key})") };
@@ -878,6 +910,8 @@ impl Win {
                     let w = self.clone();
                     add(button(icon, None, &format!("{} ({key})", tr(k)), move || w.send(copy)), Some(Need::Any));
                 }
+                let w = self.clone();
+                add(button("swap", None, &format!("{} (Shift+F3)", tr("cmp_sides")), move || w.compare()), None);
             }
         }
         if self.pick.is_none() {
@@ -977,6 +1011,7 @@ impl Win {
             t.load(self, None);
         }
         crate::space::changed();
+        crate::compare::changed();
         self.update_actions();
     }
     /// Tabs and sidebar entries go along with a folder that got a new name.
@@ -1225,6 +1260,14 @@ impl Win {
             }
             if r.width() > 0 && glib::monotonic_time() > end { glib::ControlFlow::Break } else { glib::ControlFlow::Continue }
         });
+    }
+    /// Compares the folders of the two sides, the first one first.
+    fn compare(self: &Rc<Self>) {
+        let dirs: Vec<PathBuf> = self.pair().sides.borrow().iter().map(|t| t.dir()).collect();
+        match &dirs[..] {
+            [a, b] => crate::compare::open(self, a, b),
+            _ => self.toast(tr("cmp_need")),
+        }
     }
     /// Splits the tab, or leaves only the side in use.
     fn split(self: &Rc<Self>) {
@@ -1581,6 +1624,10 @@ impl Win {
             if has("open_side") {
                 r.push(item_if(one, "split", tr("open_side"), "", on(|w, e| w.open_side(&e.path))));
             }
+            if s.len() == 2 && s[1].is_dir {
+                let (w, a, b) = (self.clone(), s[0].path.clone(), s[1].path.clone());
+                r.push(item("swap", tr("cmp_two"), "", move || crate::compare::open(&w, &a, &b)));
+            }
             if has("space") {
                 r.push(item_if(one, "space", tr("space"), "", on(|w, e| crate::space::open(w, &e.path))));
             }
@@ -1684,6 +1731,9 @@ impl Win {
             r.push(item_if(work::can_paste(&WidgetExt::display(&self.window)), "paste", tr("paste"), "Ctrl+V", on(work::paste)));
         }
         r.push(Row::Sep);
+        if self.other().is_some() && !self.in_trash() {
+            r.push(item("swap", tr("cmp_sides"), "Shift+F3", on(|w| w.compare())));
+        }
         if has("space") {
             r.push(item("space", tr("space"), "", on(|w| crate::space::open(w, &w.dir()))));
         }
@@ -1741,10 +1791,9 @@ impl Win {
     }
     fn keys(self: &Rc<Self>) {
         let w = Rc::downgrade(self);
-        self.window.connect_default_width_notify(move |x| {
+        self.window.connect_default_width_notify(move |_| {
             if let Some(w) = w.upgrade().filter(|w| w.ui.borrow().is_some() && !w.tabs.borrow().is_empty()) {
-                let n = slimness(if x.is_maximized() { x.width() } else { x.default_width() }, w.pick.is_some());
-                if w.narrow.replace(n) != n {
+                if w.slim() != w.narrow.get() {
                     w.draw_actions();
                 }
                 w.selection_changed();
@@ -1849,6 +1898,7 @@ impl Win {
         match key {
             K::F5 | K::F6 if shift && !typing => self.send(key == K::F5),
             K::F1 if self.pick.is_none() => dialogs::settings(self, "s_keys"),
+            K::F3 if shift && self.pick.is_none() => self.compare(),
             K::F3 if self.pick.is_none() => self.split(),
             K::Tab if in_files && !typing && self.other().is_some() => {
                 let t = self.other().unwrap();

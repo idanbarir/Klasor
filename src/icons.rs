@@ -23,6 +23,7 @@ fn line(name: &str) -> &'static str {
         "copy_l" => "M16 4H9v4M20 8h-8v12h8zM9 14H3M6 11l-3 3 3 3",
         "move_r" => "M12 8V4H4v16h8v-4M9 12h12M18 9l3 3-3 3",
         "move_l" => "M12 8V4h8v16h-8v-4M15 12H3M6 9l-3 3 3 3",
+        "swap" => "M8 4L4 8l4 4M4 8h16M16 12l4 4-4 4M20 16H4",
         "space" => "M3 4h18v16H3zM13 4v16M13 13h8M3 14h10",
         "eye" => "M2 12c3-5 6.5-7 10-7s7 2 10 7c-3 5-6.5 7-10 7s-7-2-10-7zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z",
         "search" => "M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-4-4",

@@ -1,0 +1,227 @@
+//! Compares two folders with everything inside them. Only reads.
+
+use crate::files;
+use std::collections::BTreeSet;
+use std::ffi::OsString;
+use std::fs::{File, Metadata};
+use std::io::Read;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+/// In the order in which they are listed. "Left" is the first folder.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Is {
+    OnlyLeft,
+    OnlyRight,
+    NewLeft,
+    NewRight,
+    /// Not the same, and the dates do not tell which is newer.
+    Differ,
+    /// One size, two dates, and reading them would fetch them from the cloud.
+    Unread,
+}
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Facts {
+    pub dir: bool,
+    /// Of a folder: of everything in it.
+    pub size: u64,
+    pub mtime: i64,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct Row {
+    /// Path from either folder. A folder that is missing is one row.
+    pub rel: PathBuf,
+    pub is: Is,
+    pub left: Option<Facts>,
+    pub right: Option<Facts>,
+}
+#[derive(Default, Debug)]
+pub struct Found {
+    pub rows: Vec<Row>,
+    /// Files that are the same on both sides.
+    pub same: usize,
+    /// Folders that could not be read, on one side or both, so nothing is
+    /// said about them.
+    pub shut: Vec<PathBuf>,
+}
+
+/// `None` when stopped, or when one of the folders itself cannot be read.
+pub fn compare(left: &Path, right: &Path, hidden: bool, stop: &AtomicBool, seen: &AtomicUsize) -> Option<Found> {
+    let mut f = Found::default();
+    let mut todo = vec![PathBuf::new()];
+    while let Some(d) = todo.pop() {
+        let (Some(a), Some(b)) = (names(&left.join(&d), hidden), names(&right.join(&d), hidden)) else {
+            if d.as_os_str().is_empty() {
+                return None;
+            }
+            f.shut.push(d);
+            continue;
+        };
+        for n in a.union(&b) {
+            if stop.load(Ordering::Relaxed) {
+                return None;
+            }
+            seen.fetch_add(1, Ordering::Relaxed);
+            let rel = d.join(n);
+            let (pa, pb) = (left.join(&rel), right.join(&rel));
+            // what has a name but no facts is not missing, it is unreadable
+            let look = |p: &Path, there: bool| if there { p.symlink_metadata().map(Some) } else { Ok(None) };
+            let (Ok(ma), Ok(mb)) = (look(&pa, a.contains(n)), look(&pb, b.contains(n))) else {
+                f.shut.push(rel);
+                continue;
+            };
+            let kind = |m: &Option<Metadata>| m.as_ref().is_none_or(|m| m.is_dir() || m.is_file() || m.is_symlink());
+            if !kind(&ma) || !kind(&mb) {
+                continue;
+            }
+            let is = match (&ma, &mb) {
+                (Some(x), Some(y)) if x.is_dir() && y.is_dir() => {
+                    todo.push(rel);
+                    continue;
+                }
+                (Some(x), Some(y)) => match judge((&pa, x), (&pb, y), stop) {
+                    Some(is) => is,
+                    None => {
+                        f.same += 1;
+                        continue;
+                    }
+                },
+                (Some(_), None) => Is::OnlyLeft,
+                _ => Is::OnlyRight,
+            };
+            let facts = |p: &Path, m: Option<Metadata>| m.map(|m| Facts { dir: m.is_dir(), size: if m.is_dir() { files::tree_size(p, stop).map_or(0, |s| s.0) } else { m.len() }, mtime: m.mtime() });
+            f.rows.push(Row { left: facts(&pa, ma), right: facts(&pb, mb), rel, is });
+        }
+    }
+    if stop.load(Ordering::Relaxed) {
+        return None;
+    }
+    f.rows.sort_by(|a, b| (a.is, &a.rel).cmp(&(b.is, &b.rel)));
+    Some(f)
+}
+fn names(d: &Path, hidden: bool) -> Option<BTreeSet<OsString>> {
+    // half a list would make files look missing
+    let all: Result<BTreeSet<OsString>, _> = std::fs::read_dir(d).ok()?.map(|e| e.map(|e| e.file_name())).collect();
+    let mut all = all.ok()?;
+    if !hidden {
+        all.retain(|n| !n.to_string_lossy().starts_with('.'));
+    }
+    Some(all)
+}
+
+/// How two things of one name differ; `None` if they do not.
+fn judge((pa, a): (&Path, &Metadata), (pb, b): (&Path, &Metadata), stop: &AtomicBool) -> Option<Is> {
+    if a.is_symlink() && b.is_symlink() && std::fs::read_link(pa).ok() == std::fs::read_link(pb).ok() {
+        return None;
+    }
+    if !a.is_file() || !b.is_file() {
+        return Some(Is::Differ);
+    }
+    // USB sticks keep the time only to two seconds
+    let near = (a.mtime() - b.mtime()).abs() <= 2;
+    if a.len() == b.len() {
+        if near {
+            return None;
+        }
+        // nothing of it is on this computer
+        let far = |m: &Metadata| m.blocks() == 0 && m.len() > 4096;
+        if far(a) || far(b) {
+            return Some(Is::Unread);
+        }
+        if equal(pa, pb, stop) {
+            return None;
+        }
+    }
+    Some(match a.mtime() - b.mtime() {
+        _ if near => Is::Differ,
+        d if d > 0 => Is::NewLeft,
+        _ => Is::NewRight,
+    })
+}
+/// Byte for byte. What cannot be read is not called equal.
+fn equal(a: &Path, b: &Path, stop: &AtomicBool) -> bool {
+    let (Ok(mut a), Ok(mut b)) = (File::open(a), File::open(b)) else { return false };
+    let (mut x, mut y) = (vec![0; 1 << 18], vec![0; 1 << 18]);
+    loop {
+        let Ok(n) = a.read(&mut x) else { return false };
+        if n == 0 {
+            return b.read(&mut y).is_ok_and(|n| n == 0);
+        }
+        if stop.load(Ordering::Relaxed) || b.read_exact(&mut y[..n]).is_err() || x[..n] != y[..n] {
+            return false;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::time::{Duration, UNIX_EPOCH};
+    fn put(p: PathBuf, text: &[u8], t: u64) {
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(&p, text).unwrap();
+        File::open(&p).unwrap().set_modified(UNIX_EPOCH + Duration::from_secs(t)).unwrap();
+    }
+    fn run(a: &Path, b: &Path) -> Found {
+        compare(a, b, false, &AtomicBool::new(false), &AtomicUsize::new(0)).unwrap()
+    }
+    #[test]
+    fn finds_every_kind_of_difference() {
+        let t = tempfile::tempdir().unwrap();
+        let (a, b) = (t.path().join("a"), t.path().join("b"));
+        for d in [&a, &b] {
+            put(d.join("same.txt"), b"1", 1000);
+            fs::create_dir_all(d.join("empty")).unwrap();
+        }
+        put(a.join("copied.txt"), b"later", 1000);
+        put(b.join("copied.txt"), b"later", 9000);
+        put(a.join("fat.txt"), b"1", 1001);
+        put(b.join("fat.txt"), b"2", 1003);
+        put(a.join("עמוק/בפנים/x.txt"), b"new", 5000);
+        put(b.join("עמוק/בפנים/x.txt"), b"old", 1000);
+        put(a.join("y.txt"), b"old", 1000);
+        put(b.join("y.txt"), b"longer", 5000);
+        put(a.join("z.txt"), b"old", 1000);
+        put(b.join("z.txt"), b"longer", 1001);
+        put(a.join("dir/1"), b"12345", 1000);
+        put(a.join("dir/2"), b"12345", 1000);
+        put(b.join("lone"), b"", 1000);
+        put(a.join("kind"), b"", 1000);
+        put(b.join("kind/f"), b"", 1000);
+        put(a.join(".hidden"), b"", 1000);
+        for (d, to) in [(&a, "same.txt"), (&b, "same.txt")] {
+            std::os::unix::fs::symlink(to, d.join("link")).unwrap();
+        }
+        // larger than nothing, but not here: a file of the cloud
+        for (d, at) in [(&a, 1000), (&b, 5000)] {
+            put(d.join("cloud"), b"", at);
+            let f = fs::OpenOptions::new().write(true).open(d.join("cloud")).unwrap();
+            f.set_len(100_000).unwrap();
+            f.set_modified(UNIX_EPOCH + Duration::from_secs(at)).unwrap();
+        }
+        let f = run(&a, &b);
+        let got: Vec<(&str, Is)> = f.rows.iter().map(|r| (r.rel.to_str().unwrap(), r.is)).collect();
+        assert_eq!(got, [("dir", Is::OnlyLeft), ("lone", Is::OnlyRight), ("עמוק/בפנים/x.txt", Is::NewLeft), ("y.txt", Is::NewRight), ("kind", Is::Differ), ("z.txt", Is::Differ), ("cloud", Is::Unread)]);
+        assert_eq!(f.rows[0].left.unwrap().size, 10);
+        assert!(f.rows[0].right.is_none());
+        // same, copied, fat (its two seconds hide the change) and the link
+        assert_eq!(f.same, 4);
+        let back = run(&b, &a);
+        assert_eq!(back.rows.iter().filter(|r| r.is == Is::NewRight).map(|r| r.rel.to_str().unwrap()).collect::<Vec<_>>(), ["עמוק/בפנים/x.txt"]);
+        assert!(compare(&a, &t.path().join("none"), false, &AtomicBool::new(false), &AtomicUsize::new(0)).is_none());
+        assert!(compare(&a, &b, false, &AtomicBool::new(true), &AtomicUsize::new(0)).is_none());
+    }
+    #[test]
+    fn contents_decide_when_dates_do_not() {
+        let t = tempfile::tempdir().unwrap();
+        let (mut x, n) = (vec![7u8; 600_000], AtomicBool::new(false));
+        put(t.path().join("a"), &x, 1);
+        put(t.path().join("b"), &x, 1);
+        assert!(equal(&t.path().join("a"), &t.path().join("b"), &n));
+        x[599_999] = 8;
+        put(t.path().join("b"), &x, 1);
+        assert!(!equal(&t.path().join("a"), &t.path().join("b"), &n));
+    }
+}
