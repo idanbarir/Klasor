@@ -1375,6 +1375,35 @@ impl Set {
             }));
         }
         self.body.append(&r);
+        let on = config::get(|c| c.news);
+        let gap = vbox(0);
+        gap.set_margin_top(14);
+        self.body.append(&gap);
+        self.sw(tr("nw_on"), on, |c, v| c.news = v);
+        self.body.append(&css(wrap_label(tr("nw_on_note")), "dim small"));
+        let r = css(hbox(10), "bt");
+        r.set_margin_top(8);
+        let said = css(wrap_label(""), "dim");
+        let (l, w) = (said.clone(), self.w.clone());
+        let b = button("", Some(tr("nw_check")), "", || {});
+        b.connect_clicked(move |b| {
+            b.set_sensitive(false);
+            l.set_text(tr("nw_busy"));
+            let (l, w, b) = (l.clone(), w.clone(), b.clone());
+            glib::spawn_future_local(async move {
+                let ok = crate::news::check().await;
+                b.set_sensitive(true);
+                w.news_changed();
+                l.set_text(&match crate::news::latest() {
+                    _ if !ok => tr("nw_fail").into(),
+                    Some(v) => trn("nw_out", v),
+                    None => tr("nw_none").into(),
+                });
+            });
+        });
+        r.append(&b);
+        r.append(&said);
+        self.body.append(&r);
     }
     fn keys(self: &Rc<Self>) {
         for (head, keys) in crate::keys::SHORTCUTS {

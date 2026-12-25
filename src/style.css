@@ -221,3 +221,4 @@ window.klasor.csd{border-radius:12px;}
 .klasor colorbutton.ownsw>button{min-width:36px;min-height:36px;padding:0;border-radius:50%;border:2px solid @k_bg;}
 .klasor colorbutton.ownsw>button colorswatch{border-radius:50%;min-width:32px;min-height:32px;}
 .klasor colorbutton.ownsw.on>button{box-shadow:0 0 0 3px @k_ink;}
+.news{color:@k_acc;font-weight:600;}

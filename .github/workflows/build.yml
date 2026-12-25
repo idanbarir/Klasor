@@ -17,6 +17,9 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libarchive-dev desktop-file-utils appstream
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test --locked
+      # GitHub's own answer; trouble on the net does not stop a build
+      - run: cargo test --locked -- --ignored github_answers
+        continue-on-error: true
       - run: cargo build --release --locked
       - run: desktop-file-validate data/*.desktop && appstreamcli validate --no-net data/*.metainfo.xml
       - name: Build the .deb package

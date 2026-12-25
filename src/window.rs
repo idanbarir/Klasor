@@ -34,6 +34,7 @@ pub struct Ui {
     info_scroll: gtk::ScrolledWindow,
     count: gtk::Label,
     free: gtk::Label,
+    news: gtk::Label,
     zoom: gtk::Scale,
     toast: gtk::Revealer,
     toast_text: gtk::Label,
@@ -184,6 +185,12 @@ impl Win {
             w.ensure_tab();
         }
         w
+    }
+    /// A newer version came out, or is not to be mentioned any more.
+    pub fn news_changed(&self) {
+        let (l, v) = (self.ui().news.clone(), crate::news::known());
+        l.set_visible(v.is_some());
+        l.set_text(&trn("nw_out", v.unwrap_or_default()));
     }
     pub fn picker(app: &gtk::Application, p: Pick, start: PathBuf) -> Rc<Win> {
         let w = Self::make(app, Some(p));
@@ -501,6 +508,9 @@ impl Win {
         let stat = css(hbox(16), "stat small");
         let count = name_label("");
         let free = label("");
+        // a newer version is only mentioned here, where it is in nobody's way
+        let news = css(label(""), "leads news");
+        news.set_cursor_from_name(Some("pointer"));
         let zoom = gtk::Scale::with_range(gtk::Orientation::Horizontal, 40., 160., 1.);
         zoom.set_draw_value(false);
         describe(&zoom, tr("size"));
@@ -516,6 +526,9 @@ impl Win {
         stat.append(&spacer());
         if self.pick.is_none() {
             stat.append(&label(&trn("version", env!("CARGO_PKG_VERSION"))));
+            let w = Rc::downgrade(self);
+            on_click(&news, 1, move |_, _, _, _| if let (Some(w), Some(v)) = (w.upgrade(), crate::news::known()) { crate::news::show(&w, &v) });
+            stat.append(&news);
         }
         if self.pick.is_none() {
             // how much is left leads to what takes up the rest
@@ -565,7 +578,7 @@ impl Win {
         over.set_child(Some(&all));
         over.add_overlay(&toast);
 
-        let ui = Rc::new(Ui { tabs, back, fwd, up, crumbs, search, act, stack, side, side_scroll, sidebar, info, info_scroll, count, free, zoom, toast, toast_text, toast_undo, over: over.clone(), needs: RefCell::default() });
+        let ui = Rc::new(Ui { tabs, back, fwd, up, crumbs, search, act, stack, side, side_scroll, sidebar, info, info_scroll, count, free, news, zoom, toast, toast_text, toast_undo, over: over.clone(), needs: RefCell::default() });
         for t in self.tabs.borrow().iter() {
             if let Some(o) = &old {
                 o.stack.remove(&t.root);
@@ -577,6 +590,7 @@ impl Win {
             over.add_overlay(&self.jobs);
         }
         self.ui.replace(Some(ui));
+        self.news_changed();
         self.window.set_child(Some(&over));
         sidebar::accept_drops(self);
     }

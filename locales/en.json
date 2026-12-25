@@ -793,5 +793,17 @@
  "pack_file1": "1 file",
  "pack_files": "{n} files",
  "own_palette_note": "Folders get this color. In the rest of the window its shade is adjusted, so that text stays easy to read.",
- "sh_move_tab": "Move the tab (or drag it)"
+ "sh_move_tab": "Move the tab (or drag it)",
+ "nw_out": "Version {n} is out",
+ "nw_title": "Klasor {n} is out",
+ "nw_note": "You have version {n}.",
+ "nw_how": "On the page that opens, download the file that ends in .deb and open it. Your settings stay as they are.",
+ "nw_get": "Download…",
+ "nw_skip": "Skip it",
+ "nw_on": "Tell me about new versions",
+ "nw_on_note": "Once a day Klasor asks GitHub which version is the newest. Nothing is sent about you, your computer or your files, and nothing is installed by itself.",
+ "nw_check": "Check now",
+ "nw_busy": "Checking…",
+ "nw_none": "This is the newest version",
+ "nw_fail": "No answer from GitHub. Try again later"
 }

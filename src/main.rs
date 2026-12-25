@@ -18,6 +18,7 @@ mod keys;
 mod doc;
 mod look;
 mod names;
+mod news;
 mod ops;
 mod pdf;
 mod scan;
@@ -53,6 +54,10 @@ use std::rc::Rc;
 pub const APP_ID: &str = "io.github.idanbarir.Klasor";
 
 thread_local!(static WINS: RefCell<Vec<Rc<window::Win>>> = const { RefCell::new(vec![]) });
+/// The windows that are open.
+pub fn windows() -> Vec<Rc<window::Win>> {
+    WINS.with_borrow(|w| w.iter().filter(|w| w.window.application().is_some()).cloned().collect())
+}
 
 fn main() -> glib::ExitCode {
     if std::env::args().any(|a| a == "--version") {
@@ -119,6 +124,7 @@ fn show(app: &gtk::Application, v: Vec<(gio::File, Look)>) {
         // a second window starts empty, not as a copy of the first
         let first = WINS.with_borrow(|w| w.is_empty());
         if first {
+            news::start();
             std::thread::spawn(|| {
                 let o = ops::Ops::user();
                 o.forget_glances(&work::glances());

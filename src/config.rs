@@ -205,6 +205,12 @@ pub struct Config {
     /// How long an open one may stay unused before it locks: "30m", or "0".
     pub vault_idle: String,
     pub knows_vaults: bool,
+    /// Says when there is a newer Klasor: the last one heard of, when that
+    /// was asked, and one that the user does not want to hear about.
+    pub news: bool,
+    pub news_last: String,
+    pub news_at: i64,
+    pub news_skip: String,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -264,6 +270,10 @@ impl Default for Config {
             vaults: vec![],
             vault_idle: "30m".into(),
             knows_vaults: false,
+            news: true,
+            news_last: String::new(),
+            news_at: 0,
+            news_skip: String::new(),
         }
     }
 }

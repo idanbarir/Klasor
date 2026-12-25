@@ -43,6 +43,7 @@ Klasor is meant to need no getting used to: if you have ever used a file manager
 - Open in the default app or another one, open in a terminal
 - English and Hebrew interface, fully right to left, and mixed-direction file names shown correctly
 - Light and dark, five color schemes or one made from any color you pick, date formats, single or double click, and a right-click menu you can trim
+- A quiet note in the corner when a newer version is out. For that Klasor asks GitHub once a day which version is the newest, and sends nothing else; a switch in Settings, About turns it off
 - Shortcuts that also work while a Hebrew or Arabic keyboard layout is active
 
 ## How it treats your files
