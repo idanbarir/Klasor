@@ -126,6 +126,13 @@ fn still_there<T>(all: Vec<T>, front: usize, there: &[bool]) -> (Vec<T>, usize) 
     let on = before.min(left.len().saturating_sub(1));
     (left, on)
 }
+/// The columns that can be switched on and off, and the hour in their dates.
+fn col_actions() -> impl Iterator<Item = &'static str> {
+    config::COLUMNS.iter().copied().skip(1).chain(["times"])
+}
+fn col_on(k: &str) -> bool {
+    config::get(|c| if k == "times" { c.times } else { c.column(k) })
+}
 /// Tabs share the row; with very many of them it scrolls.
 fn tab_width(window: i32, tabs: usize) -> i32 {
     ((window - 190) / tabs.max(1) as i32 - 36).clamp(90, 176)
@@ -297,7 +304,7 @@ impl Win {
         if self.tabs.borrow().is_empty() { None } else { self.pair().other() }
     }
     /// Every list there is, on both sides.
-    fn all(&self) -> Vec<Rc<Tab>> {
+    pub fn all(&self) -> Vec<Rc<Tab>> {
         self.tabs.borrow().iter().flat_map(|p| p.sides.borrow().clone()).collect()
     }
     pub fn dir(&self) -> PathBuf {
@@ -1063,7 +1070,7 @@ impl Win {
                 t.focus();
             }
         };
-        let mut r: Vec<Row> = ["name", "modified", "type", "size"].iter().map(|k| item(if v.sort == *k { "ok" } else { "" }, tr(if *k == "modified" && self.in_recent() { "used" } else { k }), "", set(Box::new(|v| (v.sort, v.desc) = (k.to_string(), matches!(*k, "modified" | "size")))))).collect();
+        let mut r: Vec<Row> = ["name", "modified", "created", "type", "size"].iter().map(|k| item(if v.sort == *k { "ok" } else { "" }, tr(if *k == "modified" && self.in_recent() { "used" } else { k }), "", set(Box::new(|v| (v.sort, v.desc) = (k.to_string(), matches!(*k, "modified" | "created" | "size")))))).collect();
         r.push(Row::Sep);
         for (d, k) in [(false, "asc"), (true, "desc")] {
             r.push(item(if v.desc == d { "ok" } else { "" }, tr(k), "", set(Box::new(move |v| v.desc = d))));
@@ -1765,27 +1772,31 @@ impl Win {
 
     /// Column choices in the header's own menu.
     fn actions(self: &Rc<Self>) {
-        for k in ["modified", "type", "size", "details"] {
-            let a = gio::SimpleAction::new_stateful(&format!("col-{k}"), None, &config::get(|c| c.column(k)).to_variant());
+        for k in col_actions() {
+            let a = gio::SimpleAction::new_stateful(&format!("col-{k}"), None, &col_on(k).to_variant());
             let w = self.clone();
-            a.connect_activate(move |a, _| {
-                let on = !config::get(|c| c.column(k));
-                config::set(|c| { c.columns.insert(k.into(), on); });
-                a.set_state(&on.to_variant());
+            a.connect_activate(move |_, _| {
+                let on = !col_on(k);
+                w.all().iter().for_each(|t| t.save_widths());
+                config::set(|c| if k == "times" { c.times = on } else { c.columns.insert(k.into(), on); });
                 let w = w.clone();
                 glib::idle_add_local_once(move || {
-                    let t = w.tab();
-                    t.build(&w);
-                    t.focus();
+                    w.columns_changed();
+                    w.tab().focus();
                 });
             });
             self.window.add_action(&a);
         }
     }
+    /// Other columns in the table: it is made anew in every tab.
+    pub fn columns_changed(self: &Rc<Self>) {
+        self.all().iter().for_each(|t| t.build(self));
+        self.sync_actions();
+    }
     fn sync_actions(&self) {
-        for k in ["modified", "type", "size", "details"] {
+        for k in col_actions() {
             if let Some(a) = self.window.lookup_action(&format!("col-{k}")).and_downcast::<gio::SimpleAction>() {
-                a.set_state(&config::get(|c| c.column(k)).to_variant());
+                a.set_state(&col_on(k).to_variant());
             }
         }
     }

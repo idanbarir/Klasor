@@ -85,6 +85,10 @@ pub struct Config {
     pub ext: bool,
     pub columns: BTreeMap<String, bool>,
     pub widths: BTreeMap<String, i32>,
+    /// Every column of the table in the user's order, shown or not.
+    pub column_order: Vec<String>,
+    /// The hour beside the dates of the table.
+    pub times: bool,
     pub menu_icons: bool,
     pub menu_keys: bool,
     pub menu: BTreeMap<String, bool>,
@@ -138,6 +142,8 @@ impl Default for Config {
             ext: true,
             columns: on(&[("modified", true), ("type", true), ("size", true), ("details", false)]),
             widths: BTreeMap::new(),
+            column_order: vec![],
+            times: true,
             menu_icons: true,
             menu_keys: true,
             menu: BTreeMap::new(),
@@ -169,6 +175,32 @@ impl Config {
     pub fn menu_has(&self, k: &str) -> bool {
         self.menu.get(k).copied().unwrap_or(true)
     }
+}
+
+/// What the table can show, in the usual order.
+pub const COLUMNS: &[&str] = &["name", "modified", "created", "accessed", "type", "extension", "size", "details", "location", "owner", "permissions"];
+/// All of them in the user's order. One that the settings do not know yet
+/// stands after the one it usually follows.
+pub fn column_order(saved: &[String]) -> Vec<&'static str> {
+    let mut v: Vec<&'static str> = vec![];
+    for s in saved {
+        if let Some(c) = COLUMNS.iter().find(|c| *c == s).filter(|c| !v.contains(c)) {
+            v.push(c);
+        }
+    }
+    for (i, c) in COLUMNS.iter().enumerate() {
+        if !v.contains(c) {
+            let at = COLUMNS[..i].iter().rev().find_map(|b| v.iter().position(|x| x == b)).map_or(0, |i| i + 1);
+            v.insert(at, c);
+        }
+    }
+    v
+}
+/// The user dragged the columns on show into this order; the hidden ones keep
+/// their places between them.
+pub fn reorder(all: &[&'static str], shown: &[String]) -> Vec<String> {
+    let mut next = shown.iter();
+    all.iter().map(|c| if shown.iter().any(|s| s == c) { next.next().unwrap().clone() } else { c.to_string() }).collect()
 }
 
 pub fn default_side() -> Vec<Side> {
@@ -327,6 +359,17 @@ mod tests {
         assert_eq!(ids(&s), "1 A 2 B 3 C");
         move_entry(&mut s, 0, 6);
         assert_eq!(ids(&s), "A 2 B 3 C 1");
+    }
+    #[test]
+    fn columns_keep_the_users_order() {
+        assert_eq!(column_order(&[]), COLUMNS);
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let o = column_order(&s(&["name", "size", "nonsense", "size", "modified"]));
+        assert_eq!(o.len(), COLUMNS.len());
+        assert_eq!(&o[..5], ["name", "size", "details", "location", "owner"]);
+        let r = reorder(COLUMNS, &s(&["name", "size", "modified", "type"]));
+        assert_eq!(&r[..7], ["name", "size", "created", "accessed", "modified", "extension", "type"]);
+        assert_eq!(column_order(&r), r);
     }
     #[test]
     fn places_hide_and_come_back() {

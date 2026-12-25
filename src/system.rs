@@ -59,6 +59,15 @@ pub fn watch_recent(f: impl Fn() + 'static) {
     gtk::RecentManager::default().connect_changed(move |_| f());
 }
 
+/// The name of a user of this computer.
+pub fn owner(uid: u32) -> String {
+    thread_local!(static KNOWN: std::cell::RefCell<std::collections::HashMap<u32, String>> = std::cell::RefCell::default());
+    KNOWN.with_borrow_mut(|k| k.entry(uid).or_insert_with(|| {
+        let find = |s: String| s.lines().find_map(|l| { let f: Vec<_> = l.split(':').collect(); (f.get(2)?.parse::<u32>().ok()? == uid).then(|| f[0].to_string()) });
+        std::fs::read_to_string("/etc/passwd").ok().and_then(find).unwrap_or(uid.to_string())
+    }).clone())
+}
+
 /// The user's folder of templates. Unset, it points at the home folder.
 pub fn templates() -> Option<PathBuf> {
     glib::user_special_dir(glib::UserDirectory::Templates).filter(|p| *p != glib::home_dir())

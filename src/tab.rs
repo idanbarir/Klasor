@@ -42,6 +42,10 @@ pub struct Tab {
     pub aside: Cell<bool>,
     scroll: gtk::ScrolledWindow,
     empty: gtk::Box,
+    /// Over the end of the headings: which columns to show.
+    pick_cols: gtk::Button,
+    /// The dates in the table have the hour with them.
+    timed: Cell<bool>,
     pub hist: RefCell<Vec<PathBuf>>,
     pub at: Cell<usize>,
     pub query: RefCell<String>,
@@ -169,6 +173,10 @@ impl Tab {
         empty.set_valign(gtk::Align::Start);
         empty.set_margin_top(110);
         root.add_overlay(&empty);
+        let pick_cols = css(button("cols", None, tr("choose_cols"), || {}), "pickcols");
+        pick_cols.set_halign(gtk::Align::End);
+        pick_cols.set_valign(gtk::Align::Start);
+        root.add_overlay(&pick_cols);
         let head = css(hbox(8), "panehead");
         let (name, path) = (css(name_label(""), "bold"), css(name_label(""), "dim small"));
         path.set_ellipsize(gtk::pango::EllipsizeMode::Start);
@@ -205,6 +213,8 @@ impl Tab {
             aside: Cell::new(false),
             scroll,
             empty,
+            pick_cols,
+            timed: Cell::new(false),
             hist: RefCell::new(vec![p]),
             at: Cell::new(0),
             query: RefCell::default(),
@@ -652,7 +662,7 @@ impl Tab {
         let c = self.scroll.child();
         let Some(v) = c.and_downcast_ref::<gtk::ColumnView>() else { return vec![] };
         let l = v.columns();
-        (0..l.n_items()).filter_map(|i| l.item(i).and_downcast::<gtk::ColumnViewColumn>()).filter(|c| c.fixed_width() > 0 && c.id().is_some_and(|i| i != "name")).collect()
+        (0..l.n_items()).filter_map(|i| l.item(i).and_downcast::<gtk::ColumnViewColumn>()).filter(|c| c.fixed_width() > 0 && c.id().is_some_and(|i| i != "name" && i != "end")).collect()
     }
 
     /// Builds the view the folder asks for.
@@ -664,6 +674,7 @@ impl Tab {
         // the old view goes first, so that only its text is scaled here
         self.scroll.set_child(gtk::Widget::NONE);
         self.scale_text(&v);
+        self.pick_cols.set_visible(v.view == "details");
         let single = config::get(|c| c.click == "single");
         let tasks: Tasks = Rc::default();
         let act = {
@@ -719,6 +730,8 @@ impl Tab {
         });
         self.scroll.add_controller(g);
         if !self.takes.replace(true) {
+            let win = Rc::downgrade(w);
+            self.pick_cols.connect_clicked(move |b| if let Some(w) = win.upgrade() { choose_columns(&w, b) });
             // Ctrl with the wheel makes the files larger or smaller
             let z = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
             z.set_propagation_phase(gtk::PropagationPhase::Capture);
@@ -895,6 +908,10 @@ impl Tab {
                 name.set_hexpand(true);
                 css(hbox(10), if kind == "list" { "lrow" } else { "namecell" })
             };
+            if c.has_css_class("namecell") && !tab.half.get() {
+                // however many columns there are, names stay readable
+                c.set_size_request(240, -1);
+            }
             c.append(&ic);
             let texts = vbox(0);
             texts.set_valign(if kind == "icons" { gtk::Align::Start } else { gtk::Align::Center });
@@ -965,34 +982,58 @@ impl Tab {
     }
     fn columns(self: &Rc<Self>, w: &Rc<Win>, cv: &gtk::ColumnView, v: &View, tasks: &Tasks) {
         let recent = system::is_recent(&self.dir());
-        let head = move |id: &str| tr(if recent && id == "modified" { "used" } else { id });
+        let head = move |id: &str| match id {
+            "end" => "",
+            "modified" if recent => tr("used"),
+            _ => tr(id),
+        };
+        let timed = config::get(|c| c.times);
+        self.timed.set(timed);
         let add = |id: &str, f: gtk::SignalListItemFactory, width: i32| {
             let c = gtk::ColumnViewColumn::new(Some(head(id)), Some(f));
             c.set_id(Some(id));
             c.set_resizable(true);
             if id == "name" {
                 c.set_expand(true);
+            } else if id == "end" {
+                c.set_fixed_width(width);
+                c.set_resizable(false);
             } else {
-                let w = config::get(|c| c.widths.get(id).copied()).unwrap_or(width);
+                let w = config::get(|c| c.widths.get(&width_key(id, timed)).copied()).unwrap_or(width);
                 self.widths.borrow_mut().insert(id.into(), w as f64);
                 c.set_fixed_width(scaled(w as f64, self.percent.get()));
             }
-            if id != "details" {
+            if id != "details" && id != "end" {
                 // only marks the column as sortable; the sorting itself is in files.rs
                 c.set_sorter(Some(&gtk::CustomSorter::new(|_, _| gtk::Ordering::Equal)));
             }
-            let (m, win) = (gio::Menu::new(), w.clone());
-            for k in ["modified", "type", "size", "details"] {
+            let m = gio::Menu::new();
+            for k in config::column_order(&config::get(|c| c.column_order.clone())).into_iter().filter(|k| *k != "name") {
                 m.append(Some(head(k)), Some(&format!("win.col-{k}")));
             }
-            let _ = win;
+            let t = gio::Menu::new();
+            t.append(Some(tr("s_times")), Some("win.col-times"));
+            m.append_section(None, &t);
             c.set_header_menu(Some(&m));
             cv.append_column(&c);
             c
         };
-        let mut cols = vec![add("name", self.factory(w, v, tasks), 0)];
-        for (id, width) in [("modified", 128), ("type", 132), ("size", 98), ("details", 180)] {
-            if !config::get(|c| c.column(id)) || self.half.get() && matches!(id, "type" | "details") {
+        let mut cols = vec![];
+        let long = config::get(|c| matches!(c.date.as_str(), "long" | "rel"));
+        for id in config::column_order(&config::get(|c| c.column_order.clone())) {
+            let width = match id {
+                "name" => {
+                    cols.push(add("name", self.factory(w, v, tasks), 0));
+                    continue;
+                }
+                _ if is_time(id) => 128 + if timed { 42 } else { 0 } + if long && timed { 30 } else { 0 },
+                "type" => 132,
+                "details" => 180,
+                "location" => 240,
+                "owner" | "permissions" => 110,
+                _ => 98,
+            };
+            if !config::get(|c| c.column(id)) || self.half.get() && !matches!(id, "modified" | "created" | "size" | "extension") {
                 continue;
             }
             let f = gtk::SignalListItemFactory::new();
@@ -1011,7 +1052,13 @@ impl Tab {
                 let l = li.child().unwrap().first_child().and_downcast::<gtk::Label>().unwrap();
                 let (style, hidden) = config::get(|c| (c.date.clone(), c.hidden));
                 l.set_text(&match id {
-                    "modified" if e.when() != 0 => format::date(e.when(), &style, false),
+                    "modified" if e.when() != 0 => format::date(e.when(), &style, timed),
+                    "created" if e.more.created != 0 => format::date(e.more.created, &style, timed),
+                    "accessed" if e.more.accessed != 0 => format::date(e.more.accessed, &style, timed),
+                    "extension" if !e.is_dir => e.ext().to_uppercase(),
+                    "location" => e.path.parent().map_or(String::new(), |p| format::ltr(&p.to_string_lossy())),
+                    "owner" if e.more.mode != 0 => system::owner(e.more.uid),
+                    "permissions" if e.more.mode != 0 => format::ltr(&format::mode(e.more.mode)),
                     "type" => tr(if e.is_dir { "k_folder" } else { format::kind(&e.ext()).key }).into(),
                     "size" if !e.is_dir => format::size(e.size),
                     _ => String::new(),
@@ -1036,6 +1083,29 @@ impl Tab {
             f.connect_unbind(move |_, o| drop_tasks(&ts, o));
             cols.push(add(id, f, width));
         }
+        // room for the button that lies over the end of the headings
+        let blank = gtk::SignalListItemFactory::new();
+        blank.connect_setup(|_, o| o.downcast_ref::<gtk::ListItem>().unwrap().set_child(Some(&hbox(0))));
+        add("end", blank, 40);
+        let n = cols.len();
+        let wait = Rc::new(Cell::new(false));
+        cv.columns().connect_items_changed(move |l, _, _, _| {
+            // a dragged column is taken out and put in again
+            if wait.replace(true) {
+                return;
+            }
+            let (l, wait) = (l.downgrade(), wait.clone());
+            glib::idle_add_local_once(move || {
+                wait.set(false);
+                let Some(l) = l.upgrade() else { return };
+                let now: Vec<String> = (0..l.n_items()).filter_map(|i| l.item(i).and_downcast::<gtk::ColumnViewColumn>()?.id()).map(|s| s.to_string()).filter(|s| s != "end").collect();
+                let all = config::column_order(&config::get(|c| c.column_order.clone()));
+                let new = config::reorder(&all, &now);
+                if now.len() == n && new != all {
+                    config::set(|c| c.column_order = new);
+                }
+            });
+        });
         if let Some(c) = cols.iter().find(|c| c.id().as_deref() == Some(&v.sort)) {
             cv.sort_by_column(Some(c), if v.desc { gtk::SortType::Descending } else { gtk::SortType::Ascending });
         }
@@ -1055,7 +1125,7 @@ impl Tab {
     pub fn save_widths(&self) {
         // kept as they are at 100%
         self.learn_widths(self.percent.get());
-        let w: Vec<_> = self.widths.borrow().iter().map(|(k, w)| (k.clone(), w.round() as i32)).collect();
+        let w: Vec<_> = self.widths.borrow().iter().map(|(k, w)| (width_key(k, self.timed.get()), w.round() as i32)).collect();
         if !w.is_empty() {
             config::set(|c| c.widths.extend(w));
         }
@@ -1064,6 +1134,49 @@ impl Tab {
         icons::reset();
         self.icons.borrow().iter().filter_map(|i| i.upgrade()).for_each(|i| i.queue_draw());
     }
+}
+fn is_time(id: &str) -> bool {
+    matches!(id, "modified" | "created" | "accessed")
+}
+/// Dates with the hour are wider, and the user sets each width by itself.
+fn width_key(id: &str, timed: bool) -> String {
+    if timed && is_time(id) { format!("{id}+") } else { id.into() }
+}
+/// The columns with a check box each. Stays open, and the table follows.
+fn choose_columns(w: &Rc<Win>, at: &gtk::Button) {
+    let p = gtk::Popover::new();
+    p.set_has_arrow(false);
+    p.set_parent(at);
+    p.set_halign(gtk::Align::End);
+    let b = css(vbox(0), "colpick");
+    b.append(&css(label(tr("columns")), "bold"));
+    let recent = w.in_recent();
+    let row = |t: &str, on: bool, set: Box<dyn Fn(&mut config::Config, bool)>| {
+        let c = gtk::CheckButton::with_label(t);
+        c.set_active(on);
+        let w = w.clone();
+        c.connect_toggled(move |c| {
+            w.all().iter().for_each(|t| t.save_widths());
+            config::set(|x| set(x, c.is_active()));
+            w.columns_changed();
+        });
+        b.append(&c);
+    };
+    let (order, c) = config::get(|c| (config::column_order(&c.column_order), c.clone()));
+    for k in order.into_iter().filter(|k| *k != "name") {
+        row(tr(if recent && k == "modified" { "used" } else { k }), c.column(k), Box::new(move |c, v| { c.columns.insert(k.into(), v); }));
+    }
+    b.append(&sep("hsep"));
+    row(tr("s_times"), c.times, Box::new(|c, v| c.times = v));
+    let n = css(wrap_label(tr("cols_note")), "dim small");
+    n.set_max_width_chars(30);
+    b.append(&n);
+    p.set_child(Some(&b));
+    p.connect_closed(|p| {
+        let p = p.clone();
+        glib::idle_add_local_once(move || p.unparent());
+    });
+    p.popup();
 }
 fn drop_tasks(ts: &Tasks, o: &glib::Object) {
     if let Some(v) = ts.borrow_mut().remove(o.downcast_ref::<gtk::ListItem>().unwrap()) {

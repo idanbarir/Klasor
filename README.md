@@ -12,6 +12,7 @@ Klasor is meant to need no getting used to: if you have ever used a file manager
 
 - Tabs, with history, reopening and duplicating
 - Three views (icons, list, details), each folder remembering its own view, sorting and size
+- **Your own columns** in Details: created, last accessed, extension, location, owner, permissions and more, in any order, with or without the hour. The button over the end of the table opens the list
 - Sorting with folders first or mixed in, and grouping by day or type
 - **Your own sidebar**: lists of folders with your names, colors and icons, placed anywhere, above or below the system folders. Every built-in place can be shown or hidden
 - **Recent files** in the sidebar, by day, from Klasor and other apps, with a way to their folders

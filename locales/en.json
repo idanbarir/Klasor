@@ -500,5 +500,12 @@
  "cmp_old": "Older files that are replaced go to the trash.",
  "cmp_none": "No differences",
  "cmp_bad": "One of the folders cannot be read",
- "cmp_wait": "Comparing… {n}"
+ "cmp_wait": "Comparing… {n}",
+ "created": "Created",
+ "accessed": "Last accessed",
+ "extension": "Extension",
+ "columns": "Columns",
+ "choose_cols": "Choose columns",
+ "s_times": "Show the hour in dates",
+ "cols_note": "Drag a heading to move its column."
 }

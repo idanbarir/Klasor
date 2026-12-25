@@ -105,6 +105,10 @@ pub fn date(secs: i64, style: &str, time: bool) -> String {
     };
     if time { format!("{s}, {}", ltr(&f("%H:%M"))) } else { s }
 }
+/// Who may read, write and run a file, as `ls` shows it.
+pub fn mode(m: u32) -> String {
+    (0..9).rev().map(|i| if m >> i & 1 == 1 { ['x', 'w', 'r'][i % 3] } else { '-' }).collect()
+}
 fn month(m: i32) -> glib::DateMonth {
     use glib::DateMonth::*;
     [January, February, March, April, May, June, July, August, September, October, November, December][(m - 1) as usize]

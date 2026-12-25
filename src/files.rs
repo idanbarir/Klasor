@@ -8,6 +8,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// What only some columns show.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct More {
+    /// 0 where the drive does not keep it.
+    pub created: i64,
+    pub accessed: i64,
+    pub uid: u32,
+    /// 0 for what is not a file on this computer.
+    pub mode: u32,
+}
 #[derive(Clone, Debug)]
 pub struct Entry {
     pub path: PathBuf,
@@ -16,6 +26,7 @@ pub struct Entry {
     pub is_link: bool,
     pub size: u64,
     pub mtime: i64,
+    pub more: More,
     /// When it was last opened, in the list of recent files.
     pub used: Option<i64>,
     /// Folder it was found in, for search results.
@@ -28,7 +39,7 @@ pub struct Entry {
 }
 impl Entry {
     pub fn same(&self, o: &Entry) -> bool {
-        self.path == o.path && self.size == o.size && self.mtime == o.mtime && self.used == o.used && self.is_dir == o.is_dir && self.group == o.group && self.found_in == o.found_in && self.hit == o.hit
+        self.path == o.path && self.size == o.size && self.mtime == o.mtime && self.used == o.used && self.more == o.more && self.is_dir == o.is_dir && self.group == o.group && self.found_in == o.found_in && self.hit == o.hit
     }
     pub fn ext(&self) -> String {
         if self.is_dir { String::new() } else { format::ext(&self.name) }
@@ -36,6 +47,14 @@ impl Entry {
     /// The time that lists show and sort by.
     pub fn when(&self) -> i64 {
         self.used.unwrap_or(self.mtime)
+    }
+    /// The time that a sorted list goes by: of the column, if it is a time.
+    fn time(&self, sort: &str) -> i64 {
+        match sort {
+            "created" => self.more.created,
+            "accessed" => self.more.accessed,
+            _ => self.when(),
+        }
     }
     pub fn hidden(&self) -> bool {
         self.name.starts_with('.')
@@ -46,12 +65,14 @@ impl Entry {
             self.is_dir = m.is_dir();
             self.size = if m.is_dir() { 0 } else { m.len() };
             self.mtime = m.mtime();
+            let created = m.created().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
+            self.more = More { created, accessed: m.atime(), uid: m.uid(), mode: m.mode() };
         }
     }
     /// Something inside an archive; `file` is the archive.
     fn packed(file: &Path, i: &pack::Item) -> Entry {
         let name = i.path.file_name().map_or(String::new(), |s| s.to_string_lossy().into_owned());
-        Entry { key: glib::FilenameCollationKey::from(name.as_str()), name, path: file.join(&i.path), is_dir: i.what == pack::What::Dir, is_link: matches!(i.what, pack::What::Link(_)), size: i.size, mtime: i.mtime, used: None, found_in: None, hit: None, group: None }
+        Entry { key: glib::FilenameCollationKey::from(name.as_str()), name, path: file.join(&i.path), is_dir: i.what == pack::What::Dir, is_link: matches!(i.what, pack::What::Link(_)), size: i.size, mtime: i.mtime, more: More::default(), used: None, found_in: None, hit: None, group: None }
     }
     pub fn new(path: PathBuf) -> Entry {
         if let Some(i) = pack::recall(&path) {
@@ -59,7 +80,7 @@ impl Entry {
         }
         let name = path.file_name().map_or("/".into(), |s| s.to_string_lossy().into_owned());
         let is_link = path.is_symlink();
-        let mut e = Entry { key: glib::FilenameCollationKey::from(name.as_str()), name, path, is_dir: false, is_link, size: 0, mtime: 0, used: None, found_in: None, hit: None, group: None };
+        let mut e = Entry { key: glib::FilenameCollationKey::from(name.as_str()), name, path, is_dir: false, is_link, size: 0, mtime: 0, more: More::default(), used: None, found_in: None, hit: None, group: None };
         e.stat();
         e
     }
@@ -95,7 +116,7 @@ pub fn load(dir: &Path, stop: &AtomicBool, send: impl Fn(Loaded)) {
     for d in rd.flatten() {
         let name = d.file_name().to_string_lossy().into_owned();
         let t = d.file_type().ok();
-        v.push(Entry { key: glib::FilenameCollationKey::from(name.as_str()), name, path: d.path(), is_dir: t.is_some_and(|t| t.is_dir()), is_link: t.is_some_and(|t| t.is_symlink()), size: 0, mtime: 0, used: None, found_in: None, hit: None, group: None });
+        v.push(Entry { key: glib::FilenameCollationKey::from(name.as_str()), name, path: d.path(), is_dir: t.is_some_and(|t| t.is_dir()), is_link: t.is_some_and(|t| t.is_symlink()), size: 0, mtime: 0, more: More::default(), used: None, found_in: None, hit: None, group: None });
     }
     let (start, mut early) = (Instant::now(), false);
     for i in 0..v.len() {
@@ -205,8 +226,8 @@ pub fn group(v: &mut [Entry], by: &str, sort: &str, desc: bool, dirs_first: bool
     for e in v {
         e.group = match by {
             "day" => {
-                let (n, t) = format::day_group(e.when(), now);
-                Some((if sort == "modified" && !desc { n } else { -n }, t))
+                let (n, t) = format::day_group(e.time(sort), now);
+                Some((if matches!(sort, "modified" | "created" | "accessed") && !desc { n } else { -n }, t))
             }
             "type" => {
                 let k = kind(e);
@@ -221,7 +242,11 @@ pub fn sort(v: &mut [Entry], by: &str, desc: bool, dirs_first: bool) {
     v.sort_by(|a, b| {
         let first = if dirs_first { b.is_dir.cmp(&a.is_dir) } else { std::cmp::Ordering::Equal };
         let o = match by {
-            "modified" => a.when().cmp(&b.when()),
+            "modified" | "created" | "accessed" => a.time(by).cmp(&b.time(by)),
+            "extension" => a.ext().cmp(&b.ext()),
+            "location" => a.path.parent().cmp(&b.path.parent()),
+            "owner" => crate::system::owner(a.more.uid).cmp(&crate::system::owner(b.more.uid)),
+            "permissions" => (a.more.mode & 0o777).cmp(&(b.more.mode & 0o777)),
             "size" => a.size.cmp(&b.size),
             "type" => {
                 let k = |e: &Entry| if e.is_dir { crate::i18n::tr("k_folder") } else { crate::i18n::tr(format::kind(&e.ext()).key) };
@@ -298,6 +323,24 @@ mod tests {
         sort(&mut v, "size", true, true);
         assert_eq!(v[2].name, "img9.txt");
         assert_eq!(v[0].name, "link", "folders stay first when reversed");
+    }
+    #[test]
+    fn sorts_by_the_other_columns() {
+        let t = tempfile::tempdir().unwrap();
+        for (n, at) in [("b.txt", 5000), ("a.zip", 9000)] {
+            fs::write(t.path().join(n), n).unwrap();
+            let f = fs::File::open(t.path().join(n)).unwrap();
+            f.set_times(fs::FileTimes::new().set_accessed(std::time::UNIX_EPOCH + Duration::from_secs(at))).unwrap();
+        }
+        let mut v = all(t.path());
+        assert!(v.iter().all(|e| e.more.mode & 0o400 != 0 && e.more.accessed >= 5000));
+        sort(&mut v, "accessed", false, true);
+        assert_eq!(names(&v), ["b.txt", "a.zip"]);
+        sort(&mut v, "extension", true, true);
+        assert_eq!(names(&v), ["a.zip", "b.txt"]);
+        group(&mut v, "day", "accessed", true, true, 9000);
+        assert_eq!(v[0].group.as_ref().unwrap().1, "Today");
+        assert_eq!(format::mode(0o754), "rwxr-xr--");
     }
     #[test]
     fn grouping_keeps_the_order_inside() {

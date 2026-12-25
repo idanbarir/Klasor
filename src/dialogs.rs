@@ -914,9 +914,7 @@ pub fn properties(w: &Rc<Win>, e: &Entry) {
     let stop = describe_entry(&d.body, e, false, w.window.scale_factor());
     if let Ok(m) = std::fs::metadata(&e.path) {
         let mode = m.permissions().mode();
-        let rwx: String = (0..9).rev().map(|i| if mode >> i & 1 == 1 { ['x', 'w', 'r'][i % 3] } else { '-' }).collect();
-        let owner = std::fs::read_to_string("/etc/passwd").ok().and_then(|s| s.lines().find_map(|l| { let f: Vec<_> = l.split(':').collect(); (f.get(2)?.parse::<u32>().ok()? == m.uid()).then(|| f[0].to_string()) })).unwrap_or(m.uid().to_string());
-        let g = facts(&[(tr("owner").into(), owner), (tr("permissions").into(), format::ltr(&format!("{rwx} ({:o})", mode & 0o777)))]);
+        let g = facts(&[(tr("owner").into(), system::owner(m.uid())), (tr("permissions").into(), format::ltr(&format!("{} ({:o})", format::mode(mode), mode & 0o777)))]);
         g.set_margin_top(8);
         d.body.append(&g);
     }
@@ -1134,7 +1132,8 @@ impl Set {
         self.sw(tr("s_hidden"), c.hidden, |c, v| c.hidden = v);
         self.sw(tr("s_info"), c.info, |c, v| c.info = v);
         self.heading(tr("s_cols"));
-        for k in ["modified", "type", "size", "details"] {
+        self.sw(tr("s_times"), c.times, |c, v| c.times = v);
+        for k in config::COLUMNS.iter().copied().filter(|k| *k != "name") {
             self.sw(tr(k), c.column(k), move |c, v| { c.columns.insert(k.into(), v); });
         }
     }

@@ -58,6 +58,9 @@ window.klasor.csd{border-radius:12px;}
 .klasor columnview>listview{background:none;padding:4px 0 30px;}
 .klasor columnview>header{background:@k_bg;border-bottom:1px solid @k_line;padding:0;}
 .klasor columnview>header>button{padding:9px 10px;color:@k_dim;font-weight:600;border-radius:0;min-height:18px;border:none;}
+.klasor button.pickcols{background:@k_bg;color:@k_dim;padding:4px;margin:4px 12px;min-height:0;min-width:0;border-radius:7px;border:1px solid @k_line;}
+.klasor button.pickcols:hover{background:@k_sel;color:@k_ink;}
+.colpick{padding:8px 10px;}
 .klasor columnview>header>button:hover{color:@k_ink;background:@k_hov;}
 .klasor columnview>header>button sort-indicator{color:@k_acc;}
 .klasor columnview>listview>row{border-radius:8px;padding:0;border:1px solid transparent;transition:none;background:none;}
