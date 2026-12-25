@@ -162,6 +162,7 @@ window.klasor.csd{border-radius:12px;}
 .klasor .field button.clear{padding:3px;min-height:0;min-width:0;border-radius:6px;color:@k_dim;}
 .klasor .tab glyph.own{color:@k_acc;}
 .klasor .warn{color:@k_bad;}
+.klasor .danger{color:@k_bad;font-weight:bold;background:alpha(@k_bad,.1);border:1px solid alpha(@k_bad,.55);border-radius:9px;padding:9px 12px;}
 .klasor listview.names{background:none;color:@k_ink;padding:4px;}
 .klasor listview.names>row{padding:4px 8px;border-radius:6px;}
 .klasor listview.names>row:hover{background:none;}

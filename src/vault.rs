@@ -23,6 +23,9 @@ use std::sync::OnceLock;
 const TOOL: &str = "gocryptfs";
 /// In every vault; says how its password opens it.
 const MARK: &str = "gocryptfs.conf";
+/// A hint for the password, if the user wrote one. It lies beside the encrypted
+/// files, so that it is there on every computer that has the vault.
+const HINT: &str = "klasor-hint.txt";
 
 /// Open vaults show up in here: a folder that only this user can read, and
 /// that is gone when the computer is turned off.
@@ -140,6 +143,22 @@ pub fn follow(steps: &[Step]) {
     }
 }
 
+fn hint(src: &Path) -> String {
+    let Ok(f) = std::fs::File::open(src.join(HINT)) else { return String::new() };
+    let mut b = vec![];
+    // it may have been written elsewhere, and by someone else
+    let _ = std::io::Read::read_to_end(&mut std::io::Read::take(f, 2000), &mut b);
+    one_line(&String::from_utf8_lossy(&b))
+}
+fn one_line(s: &str) -> String {
+    s.split(|c: char| c.is_whitespace() || c.is_control()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ").chars().take(200).collect()
+}
+/// Would the hint give the password away?
+fn tells(hint: &str, pw: &str) -> bool {
+    let (h, p) = (hint.to_lowercase(), pw.trim().to_lowercase());
+    h.trim() == p || p.chars().count() > 2 && h.contains(&p)
+}
+
 enum Fail {
     Password,
     Says(String),
@@ -211,10 +230,94 @@ fn small(b: &gtk::Box, t: &str) {
     l.set_width_chars(40);
     b.append(&l);
 }
+fn danger(b: &gtk::Box, t: &str) {
+    let l = css(wrap_label(t), "danger");
+    l.set_width_chars(38);
+    l.set_margin_top(8);
+    b.append(&l);
+}
+fn hint_field(b: &gtk::Box, now: &str) -> gtk::Entry {
+    head(b, "vl_hint");
+    let e = gtk::Entry::new();
+    e.set_max_length(200);
+    e.set_text(now);
+    e.set_activates_default(true);
+    describe(&e, tr("vl_hint"));
+    b.append(&field(&e));
+    small(b, "vl_hint_note");
+    e
+}
+/// One more look before a password is set that nobody can bring back.
+fn sure(parent: &gtk::Window, name: &str, pw: &str, hint: &gtk::Entry, text: &str, go: Box<dyn FnOnce()>) {
+    let d = Dialog::new(parent, tr("vl_sure"), 480);
+    danger(&d.body, &trn("vl_sure_note", format::isolate(name)));
+    head(&d.body, "vl_chosen");
+    let row = hbox(8);
+    let e = gtk::PasswordEntry::new();
+    e.set_show_peek_icon(true);
+    e.set_text(pw);
+    e.set_editable(false);
+    e.set_hexpand(true);
+    describe(&e, tr("vl_chosen"));
+    row.append(&e);
+    let copy = button("copy", Some(tr("vl_copy")), "", || {});
+    let p = pw.to_string();
+    copy.connect_clicked(move |b| {
+        let (c, v) = (b.clipboard(), gtk::gdk::ContentProvider::for_value(&p.to_value()));
+        let _ = c.set_content(Some(&v));
+        // not left there for whoever pastes next
+        glib::timeout_add_seconds_local_once(60, move || if c.content().as_ref() == Some(&v) { let _ = c.set_content(None::<&gtk::gdk::ContentProvider>); });
+        b.set_tooltip_text(Some(tr("vl_copied")));
+        b.set_sensitive(false);
+    });
+    row.append(&copy);
+    d.body.append(&row);
+    small(&d.body, "vl_chosen_note");
+    let line = one_line(&hint.text());
+    if line.is_empty() {
+        head(&d.body, "vl_no_hint");
+        small(&d.body, "vl_no_hint_note");
+        let (w, h) = (d.window.clone(), hint.clone());
+        let b = css(hbox(0), "bt");
+        b.append(&button("l/lightbulb", Some(tr("vl_hint_add")), "", move || {
+            w.close();
+            h.grab_focus();
+        }));
+        d.body.append(&b);
+    } else {
+        head(&d.body, "vl_hint_is");
+        let l = wrap_label(&format::isolate(&line));
+        l.set_width_chars(36);
+        d.body.append(&l);
+        small(&d.body, "vl_hint_enough");
+    }
+    let ok = gtk::CheckButton::new();
+    let l = wrap_label(tr("vl_sure_check"));
+    l.set_width_chars(34);
+    ok.set_child(Some(&l));
+    ok.set_margin_top(10);
+    d.body.append(&ok);
+    let (w, go) = (d.window.clone(), RefCell::new(Some(go)));
+    let b = css(button("", Some(text), "", move || {
+        w.close();
+        if let Some(go) = go.take() {
+            go()
+        }
+    }), "go");
+    ok.bind_property("active", &b, "sensitive").sync_create().build();
+    d.buttons.append(&b);
+    let w = d.window.clone();
+    let back = button("", Some(tr("vl_back")), "", move || w.close());
+    d.buttons.append(&back);
+    d.window.present();
+    // Enter alone must not pass this
+    back.grab_focus();
+}
 type Work = Box<dyn FnOnce() -> Result<PathBuf, Fail> + Send>;
 /// A dialog that stays until its work is done, and tells what went wrong.
-/// `make` looks at the fields: what to do, or what is missing.
-fn form(d: &Dialog, text: &str, wrong: gtk::PasswordEntry, make: impl Fn() -> Result<Work, &'static str> + 'static, done: impl Fn(PathBuf) + 'static) {
+/// `make` looks at the fields: what to do, or what is missing. `check` may ask
+/// once more, and goes on if all is well.
+fn form(d: &Dialog, text: &str, wrong: gtk::PasswordEntry, make: impl Fn() -> Result<Work, &'static str> + 'static, check: impl Fn(Box<dyn FnOnce()>) + 'static, done: impl Fn(PathBuf) + 'static) {
     let bad = css(wrap_label(""), "warn");
     bad.set_width_chars(40);
     bad.set_visible(false);
@@ -243,10 +346,10 @@ fn form(d: &Dialog, text: &str, wrong: gtk::PasswordEntry, make: impl Fn() -> Re
             Err(k) => return say(tr(k)),
         };
         bad.set_visible(false);
-        wait.start();
-        go.set_sensitive(false);
         let (go, wait, dw, done, wrong, closed) = (go.clone(), wait.clone(), dw.clone(), done.clone(), wrong.clone(), closed.clone());
-        glib::spawn_future_local(async move {
+        check(Box::new(move || { glib::spawn_future_local(async move {
+            wait.start();
+            go.set_sensitive(false);
             let r = gio::spawn_blocking(f).await.unwrap_or(Err(Fail::Says(String::new())));
             wait.stop();
             go.set_sensitive(true);
@@ -264,7 +367,7 @@ fn form(d: &Dialog, text: &str, wrong: gtk::PasswordEntry, make: impl Fn() -> Re
                 }
                 Err(Fail::Says(s)) => say(&format!("{} {}", tr("vl_failed"), format::isolate(&s))),
             }
-        });
+        }); }));
     });
     d.buttons.append(&go);
     d.window.set_default_widget(Some(&go));
@@ -296,11 +399,17 @@ pub fn enter(w: &Rc<Win>, src: &Path, then: impl Fn(&Rc<Win>, &Path) + 'static) 
     let src = real(src);
     let d = Dialog::ask(&w.window, &trn("vl_enter", format::isolate(&name(&src))), tr("vl_enter_note"));
     let e = password(&d.body, "password");
+    let h = hint(&src);
+    if !h.is_empty() {
+        let l = wrap_label(&trn("vl_hint_show", format::isolate(&h)));
+        l.set_width_chars(36);
+        d.body.append(&l);
+    }
     let (e2, s, w) = (e.clone(), src.clone(), w.clone());
     form(&d, tr("vl_open"), e.clone(), move || {
         let (pw, s, idle) = (e2.text().to_string(), s.clone(), config::get(|c| c.vault_idle.clone()));
         if pw.is_empty() { Err("vl_empty") } else { Ok(Box::new(move || begin(&s, &pw, &idle))) }
-    }, move |a| {
+    }, |go| go(), move |a| {
         keep(&src);
         w.side_changed();
         then(&w, &a)
@@ -325,15 +434,21 @@ pub fn create(w: &Rc<Win>) {
     describe(&n, tr("name"));
     d.body.append(&field(&n));
     let (a, b) = (password(&d.body, "password"), password(&d.body, "vl_again"));
-    small(&d.body, "vl_forgot");
+    danger(&d.body, tr("vl_forgot"));
+    let h = hint_field(&d.body, "");
     let made: Rc<RefCell<PathBuf>> = Rc::default();
     let (n2, m, w) = (n.clone(), made.clone(), w.clone());
+    let (n3, a3, h3, h4, dw) = (n.clone(), a.clone(), h.clone(), h.clone(), d.window.clone());
     form(&d, tr("vl_create"), a.clone(), move || {
         let name = n2.text().trim().to_string();
         if !crate::ops::valid_name(&name) {
             return Err("bad_name");
         }
         let (pw, dir, idle) = (agreed(&a, &b)?, dir.clone(), config::get(|c| c.vault_idle.clone()));
+        let line = one_line(&h.text());
+        if tells(&line, &pw) {
+            return Err("vl_hint_tells");
+        }
         // told in advance, since only the open vault comes back
         m.replace(dir.join(&name));
         if crate::ops::exists(&dir.join(&name)) {
@@ -344,14 +459,16 @@ pub fn create(w: &Rc<Win>) {
             let step = o.new_folder(&dir, &name).map_err(|e| Fail::Says(work::why(&e)))?;
             let Step::Made { path } = &step else { unreachable!() };
             call(&[OsStr::new("-init"), OsStr::new("--"), path.as_os_str()], &[&pw]).inspect_err(|_| o.drop_mount_point(path))?;
+            // the vault is there; whether this worked is seen later
+            let _ = o.set_hint(path, HINT, &line);
             begin(&real(path), &pw, &idle)
         }))
-    }, move |at| {
+    }, move |go| sure(&dw, n3.text().trim(), &a3.text(), &h3, tr("vl_create"), go), move |at| {
         let src = real(&made.borrow());
         keep(&src);
         w.side_changed();
         w.go(&at);
-        w.toast(&trn("vl_made", format::isolate(&name(&src))));
+        w.toast(&if hint(&src) == one_line(&h4.text()) { trn("vl_made", format::isolate(&name(&src))) } else { tr("vl_hint_lost").into() });
     });
     d.window.present();
     n.grab_focus();
@@ -363,14 +480,39 @@ pub fn change(w: &Rc<Win>, src: &Path) {
     let d = Dialog::ask(&w.window, &trn("vl_change_of", format::isolate(&name(src))), tr("vl_change_note"));
     let old = password(&d.body, "vl_old");
     let (a, b) = (password(&d.body, "vl_fresh"), password(&d.body, "vl_again"));
-    small(&d.body, "vl_forgot");
+    danger(&d.body, tr("vl_forgot"));
+    // an old hint may lead to the old password
+    let h = hint_field(&d.body, "");
     let (o, s, w) = (old.clone(), src.to_path_buf(), w.clone());
+    let (a3, h3, h4, dw, s2) = (a.clone(), h.clone(), h.clone(), d.window.clone(), src.to_path_buf());
     form(&d, tr("save"), old.clone(), move || {
         let (was, now, s) = (o.text().to_string(), agreed(&a, &b)?, s.clone());
-        Ok(Box::new(move || call(&[OsStr::new("-passwd"), OsStr::new("--"), s.as_os_str()], &[&was, &now]).map(|_| s)))
-    }, move |_| w.toast(tr("vl_changed")));
+        let line = one_line(&h.text());
+        if tells(&line, &now) {
+            return Err("vl_hint_tells");
+        }
+        Ok(Box::new(move || {
+            call(&[OsStr::new("-passwd"), OsStr::new("--"), s.as_os_str()], &[&was, &now])?;
+            let _ = Ops::user().set_hint(&s, HINT, &line);
+            Ok(s)
+        }))
+    }, move |go| sure(&dw, &name(&s2), &a3.text(), &h3, tr("vl_change_go"), go), move |s| w.toast(tr(if hint(&s) == one_line(&h4.text()) { "vl_changed" } else { "vl_hint_lost" })));
     d.window.present();
     old.grab_focus();
+}
+
+/// Only the hint; also for vaults from before there were hints.
+pub fn change_hint(w: &Rc<Win>, src: &Path) {
+    let d = Dialog::new(&w.window, &trn("vl_hint_of", format::isolate(&name(src))), 460);
+    let e = hint_field(&d.body, &hint(src));
+    let (w, s, e2) = (w.clone(), src.to_path_buf(), e.clone());
+    d.go(tr("save"), move || match Ops::user().set_hint(&s, HINT, &one_line(&e2.text())) {
+        Ok(()) => w.toast(tr("vl_hint_saved")),
+        Err(f) => w.toast(&format!("{} {}", tr("vl_hint_lost"), work::why(&f))),
+    });
+    d.cancel();
+    d.window.present();
+    e.grab_focus();
 }
 
 /// Closes a vault, and then goes on. Whoever shows it leaves it first.
@@ -483,6 +625,7 @@ pub fn zip(w: &Rc<Win>, p: Vec<PathBuf>) {
     drop.bind_property("active", &note, "visible").sync_create().build();
     d.body.append(&note);
     small(&d.body, "ar_password_note");
+    danger(&d.body, tr("ar_forgot"));
     let bad = css(wrap_label(""), "warn");
     bad.set_visible(false);
     d.body.append(&bad);
@@ -519,6 +662,19 @@ mod tests {
         let v = parse(l.as_bytes());
         assert_eq!(v, [Open { src: src.into(), at: "/run/user/1000/klasor/a b".into() }, Open { src: "/plain one".into(), at: "/x".into() }]);
         assert!(tame(src).is_ascii() && !tame(src).contains([',', ' ']));
+    }
+    #[test]
+    fn hints() {
+        assert_eq!(one_line(" a\n b\t\u{0} c "), "a b c");
+        assert!(tells("הסיסמה היא Abc1", "abc1") && tells("ab", "ab") && !tells("a cab", "ab") && !tells("", "abc"));
+        let d = tempfile::tempdir().unwrap();
+        let o = Ops::new(d.path().join("home"), d.path().join("trash"), vec![]);
+        o.set_hint(d.path(), HINT, "רחוב הילדות").unwrap();
+        o.set_hint(d.path(), HINT, "שם הכלב").unwrap();
+        assert_eq!(hint(d.path()), "שם הכלב");
+        o.set_hint(d.path(), HINT, "").unwrap();
+        o.set_hint(d.path(), HINT, "").unwrap();
+        assert_eq!((hint(d.path()), std::fs::read_dir(d.path()).unwrap().count()), (String::new(), 0));
     }
     #[test]
     fn nothing_is_written_beside_a_vault() {

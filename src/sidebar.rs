@@ -182,6 +182,7 @@ fn safe(w: &Rc<Win>, src: PathBuf, at: Option<PathBuf>, hue: Option<String>, her
         if w.pick.is_none() {
             v.push(item("search", tr("vl_where"), "", on(|w, p| w.go_to_file(p))));
             v.push(item("l/key-round", tr("vl_change"), "", on(vault::change)));
+            v.push(item("l/lightbulb", tr("vl_hint_menu"), "", on(vault::change_hint)));
         }
         if at.is_none() {
             v.push(item("x", tr("remove_side"), "", on(|w, p| {

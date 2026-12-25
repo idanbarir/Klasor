@@ -809,6 +809,20 @@ impl Ops {
         }
         Ok(same)
     }
+    /// Writes a line into the folder of a vault, or takes it out if it is empty.
+    pub fn set_hint(&self, vault: &Path, name: &str, text: &str) -> Res<()> {
+        self.allow_into(vault)?;
+        let to = vault.join(name);
+        if text.is_empty() {
+            return match fs::remove_file(&to) {
+                Err(e) if e.kind() != ErrorKind::NotFound => Err(e.into()),
+                _ => Ok(()),
+            };
+        }
+        let tmp = temp_name(vault);
+        fs::write(&tmp, format!("{text}\n")).and_then(|_| fs::rename(&tmp, &to)).inspect_err(|_| self.drop_temp(&tmp))?;
+        Ok(())
+    }
     /// An empty folder for `name` in `root`, to show a vault's files in.
     pub fn mount_point(&self, root: &Path, name: &OsStr) -> Res<PathBuf> {
         fs::DirBuilder::new().recursive(true).mode(0o700).create(root)?;

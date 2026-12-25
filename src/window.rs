@@ -1773,6 +1773,7 @@ impl Win {
                 r.push(item("l/lock", tr("vl_lock"), "", move || vault::lock(&w, &at, |_| {})));
             }
             r.push(item("l/key-round", tr("vl_change"), "", on(|w, e| vault::change(w, &e.path))));
+            r.push(item("l/lightbulb", tr("vl_hint_menu"), "", on(|w, e| vault::change_hint(w, &e.path))));
         }
         r.extend(crate::own::rows(self, at, x, y, &s, false));
         r.push(Row::Sep);

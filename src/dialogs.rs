@@ -101,6 +101,7 @@ pub fn compress(w: &Rc<Win>, p: Vec<std::path::PathBuf>) {
     describe(&pw, tr("password"));
     lock.append(&pw);
     lock.append(&css(wrap_label(tr("ar_password_note")), "dim small"));
+    lock.append(&css(wrap_label(tr("ar_forgot")), "warn"));
     let last = config::get(|c| c.pack.clone());
     let kind = Rc::new(Cell::new(Kind::ALL.into_iter().find(|k| k.ext() == last).unwrap_or(Kind::Zip)));
     let all: Rc<Vec<gtk::Button>> = Rc::new(Kind::ALL.iter().map(|k| css(gtk::Button::with_label(&k.ext().to_uppercase()), "seg")).collect());
