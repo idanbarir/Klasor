@@ -372,7 +372,11 @@ fn extract(p: &Path, ext: &str) -> Option<String> {
             Some(all)
         }
         "pptx" => parts(&|n| n.starts_with("ppt/slides/slide") || n.starts_with("ppt/notesSlides/notes"), &office),
-        "xlsx" => parts(&|n| n == "xl/sharedStrings.xml", &office),
+        "xlsx" => {
+            // some programs write the texts into the cells themselves
+            let cells = |s: &str, o: &mut String| if s.contains("inlineStr") { office(s, o) };
+            Some(parts(&|n| n.eq_ignore_ascii_case("xl/sharedStrings.xml"), &office)? + &parts(&|n| n.starts_with("xl/worksheets/sheet"), &cells)?)
+        }
         "odt" | "ott" | "ods" | "odp" => parts(&|n| n == "content.xml", &open),
         "epub" => parts(&|n| n.ends_with("html") || n.ends_with(".htm"), &|s, o| o.push_str(&tags(s))),
         "html" | "htm" | "fb2" => doc::plain(p, 16 << 20).map(|t| tags(&t.0)),
@@ -426,7 +430,7 @@ fn walk(n: Node, out: &mut String, skip: &[&str], only: Option<&str>) {
             out.push_str(c.text().unwrap_or(""));
         }
     }
-    if matches!(name, "p" | "h" | "si" | "table-row" | "tr") {
+    if matches!(name, "p" | "h" | "si" | "is" | "table-row" | "tr") {
         out.push('\n');
     }
 }
@@ -536,6 +540,16 @@ pub fn contents(dir: &Path, q: &str, hidden: bool, stop: &Arc<AtomicBool>, seen:
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn texts_inside_the_cells() {
+        use std::io::Write;
+        let t = tempfile::NamedTempFile::new().unwrap();
+        let mut z = zip::ZipWriter::new(t.reopen().unwrap());
+        z.start_file("xl/worksheets/sheet1.xml", zip::write::SimpleFileOptions::default()).unwrap();
+        z.write_all("<w><c t=\"inlineStr\"><is><t>אחד</t></is></c><c><v>5</v></c><c t=\"inlineStr\"><is><t>שתיים</t></is></c></w>".as_bytes()).unwrap();
+        z.finish().unwrap();
+        assert_eq!(extract(t.path(), "xlsx").unwrap().split_whitespace().collect::<Vec<_>>(), ["אחד", "שתיים"]);
+    }
     #[test]
     fn letters_by_what_they_say() {
         for (a, b) in [("São Tomé", "sao tome"), ("İstanbul IŞIK ışık", "istanbul isik isik"), ("שָׁלוֹם עֲלֵיכֶם", "שלום עליכם"), ("מזג־אוויר  \n מחר", "מזג אוויר מחר"), ("צה״ל ז׳בוטינסקי", "צה\"ל ז'בוטינסקי"), ("العَرَبِيَّة إلى أحمد", "العربية الي احمد"), ("ﬁnal", "final"), ("ﺳﻼم", "سلام"), ("a\u{202b}b", "ab")] {

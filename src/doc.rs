@@ -63,11 +63,11 @@ fn part(z: &mut zip::ZipArchive<std::fs::File>, name: &str) -> Option<String> {
     z.by_name(name).ok()?.take(MAX_XML).read_to_string(&mut s).ok()?;
     Some(s)
 }
-fn kid<'a>(n: Node<'a, 'a>, name: &str) -> Option<Node<'a, 'a>> {
+pub fn kid<'a>(n: Node<'a, 'a>, name: &str) -> Option<Node<'a, 'a>> {
     n.children().find(|c| c.tag_name().name() == name)
 }
 /// An attribute by its local name, whatever its prefix.
-fn att<'a>(n: Node<'a, 'a>, name: &str) -> Option<&'a str> {
+pub fn att<'a>(n: Node<'a, 'a>, name: &str) -> Option<&'a str> {
     n.attributes().find(|a| a.name() == name).map(|a| a.value())
 }
 

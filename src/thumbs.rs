@@ -75,6 +75,16 @@ pub async fn large(e: &Entry) -> Option<gdk::Texture> {
     let (w, h, rs, alpha, bytes) = crate::pool::run(move || picture(&p, &ext, size, 2600)).await??;
     Some(texture(w, h, rs, alpha, &bytes))
 }
+/// The picture on the cover of an album, from inside the sound file.
+pub async fn cover(e: &Entry, px: i32) -> Option<gdk::Texture> {
+    let p = e.path.clone();
+    let (w, h, rs, alpha, bytes) = crate::pool::run(move || {
+        let s = gtk::gio::MemoryInputStream::from_bytes(&glib::Bytes::from_owned(crate::shot::cover(&p)?));
+        Pixbuf::from_stream_at_scale(&s, px, px, true, None::<&gtk::gio::Cancellable>).ok().map(raw)
+    })
+    .await??;
+    Some(texture(w, h, rs, alpha, &bytes))
+}
 fn texture(w: i32, h: i32, rs: usize, alpha: bool, b: &glib::Bytes) -> gdk::Texture {
     let f = if alpha { gdk::MemoryFormat::R8g8b8a8 } else { gdk::MemoryFormat::R8g8b8 };
     glib::object::Cast::upcast(gdk::MemoryTexture::new(w, h, f, b, rs))

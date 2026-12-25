@@ -49,6 +49,12 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
         ("Shift+F3", "cmp_sides"),
         ("Shift+F5  Shift+F6", "sh_send"),
     ]),
+    ("sh_quick", &[
+        ("↑  ↓", "sh_next"),
+        ("Ctrl+Space", "sh_play"),
+        ("Shift+←  Shift+→", "sh_seek"),
+        ("Ctrl+PageUp  Ctrl+PageDown", "sh_sheet"),
+    ]),
     ("sh_view", &[
         ("Ctrl++  Ctrl+−", "sh_zoom"),
         ("k:sh_wheel", "sh_zoom"),

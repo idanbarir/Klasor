@@ -135,6 +135,9 @@ pub struct Config {
     pub servers: Vec<Server>,
     /// The button that connects to a server, under the sidebar.
     pub server_button: bool,
+    /// Quick look: play at once, and write a photo's details under it.
+    pub look_play: bool,
+    pub look_facts: bool,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -184,6 +187,8 @@ impl Default for Config {
             check_moves: true,
             servers: vec![],
             server_button: true,
+            look_play: true,
+            look_facts: true,
         }
     }
 }

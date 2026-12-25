@@ -17,10 +17,13 @@ pub struct Old<'a> {
     pub name: &'a str,
     pub is_dir: bool,
     pub mtime: i64,
+    /// When a photo was taken, if it says so.
+    pub taken: Option<i64>,
 }
 /// What can stand in the texts, and what it becomes.
 pub const NUMBER: &str = "{n}";
 pub const DATE: &str = "{date}";
+pub const TAKEN: &str = "{taken}";
 pub const TODAY: &str = "{today}";
 pub const NAME: &str = "{name}";
 
@@ -60,7 +63,7 @@ pub fn plan(old: &[Old], how: &How, start: u32) -> Vec<String> {
             let (stem, ext) = if o.is_dir { (o.name, "") } else { split_ext(o.name) };
             let fill = |t: &str| {
                 // the old name goes in last, so that a {n} in it stays as it is
-                t.replace(NUMBER, &format!("{:0width$}", start as usize + i)).replace(DATE, &day(glib::DateTime::from_unix_local(o.mtime).ok())).replace(TODAY, &today).replace(NAME, stem)
+                t.replace(NUMBER, &format!("{:0width$}", start as usize + i)).replace(DATE, &day(glib::DateTime::from_unix_local(o.mtime).ok())).replace(TAKEN, &day(glib::DateTime::from_unix_local(o.taken.unwrap_or(o.mtime)).ok())).replace(TODAY, &today).replace(NAME, stem)
             };
             let new = match how {
                 How::Replace { find, with, case } => swap(stem, find, with, *case),
@@ -104,7 +107,7 @@ pub fn clashes(v: &[(PathBuf, String)], taken: impl Fn(&Path, &Path) -> bool) ->
 mod tests {
     use super::*;
     fn go(names: &[&str], how: How) -> Vec<String> {
-        plan(&names.iter().map(|n| Old { name: n, is_dir: !n.contains('.'), mtime: 1_700_000_000 }).collect::<Vec<_>>(), &how, 1)
+        plan(&names.iter().map(|n| Old { name: n, is_dir: !n.contains('.'), mtime: 1_700_000_000, taken: n.starts_with("IMG").then_some(1_600_000_000) }).collect::<Vec<_>>(), &how, 1)
     }
     #[test]
     fn replacing() {
@@ -120,6 +123,8 @@ mod tests {
     #[test]
     fn adding_and_numbering() {
         assert_eq!(go(&["a.txt", "b"], How::Add { before: "{n} - ".into(), after: " {date}".into() }), ["1 - a 2023-11-15.txt", "2 - b 2023-11-15"].map(|s| s.replace("2023-11-15", &day(glib::DateTime::from_unix_local(1_700_000_000).ok()))));
+        let d = |t| day(glib::DateTime::from_unix_local(t).ok());
+        assert_eq!(go(&["IMG_1.jpg", "y.png"], How::New { text: "{taken} {n}".into() }), [format!("{} 1.jpg", d(1_600_000_000)), format!("{} 2.png", d(1_700_000_000))]);
         assert_eq!(go(&["x.jpg", "y.png"], How::New { text: "Lisboa".into() }), ["Lisboa 1.jpg", "Lisboa 2.png"]);
         assert_eq!(go(&["{n}.jpg", "y.png"], How::New { text: "{n} {name}".into() }), ["1 {n}.jpg", "2 y.png"]);
         let many: Vec<String> = (0..12).map(|i| format!("{i}.a")).collect();

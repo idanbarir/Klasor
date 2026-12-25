@@ -170,6 +170,8 @@ window.klasor.csd{border-radius:12px;}
 .klasor .look textview,.klasor .look textview text{background:@k_bg;color:@k_ink;}
 .look .counter{background:@k_ink;color:@k_bg;border-radius:8px;padding:4px 11px;opacity:.88;}
 .look .card{background:@k_bg;border-radius:14px;padding:22px;}
+.klasor .lookfoot{background:@k_bar;color:@k_ink;border-top:1px solid @k_line;padding:8px 14px;}
+.klasor .look sheet{background:@k_bg;color:@k_ink;}
 .klasor .look textview{font-size:1.12em;}
 .panehead{background:@k_bar;padding:4px 6px 4px 12px;border-bottom:2px solid @k_line;}
 .panehead .bold{color:@k_dim;}

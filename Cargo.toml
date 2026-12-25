@@ -1,6 +1,6 @@
 [package]
 name = "klasor"
-version = "0.12.0"
+version = "0.13.0"
 edition = "2021"
 license = "MIT"
 description = "A clear, fast and familiar file manager for Linux"
@@ -25,6 +25,7 @@ gdk4-x11 = { version = "0.9", features = ["xlib"] }
 x11 = { version = "2", features = ["xlib"] }
 roxmltree = "0.21.3"
 unicode-normalization = "0.1.26"
+kamadak-exif = "0.6.2"
 
 [dev-dependencies]
 tempfile = "3"
@@ -39,7 +40,7 @@ name = "klasor"
 section = "utils"
 priority = "optional"
 depends = "$auto, poppler-utils"
-recommends = "gvfs-backends, gvfs-fuse"
+recommends = "gvfs-backends, gvfs-fuse, libgtk-4-media-gstreamer, gstreamer1.0-plugins-good, gstreamer1.0-libav"
 extended-description = """\
 Klasor is a file manager with tabs, a sidebar you arrange yourself, clear file \
 icons and undo for everything. It never overwrites a file and protects system \

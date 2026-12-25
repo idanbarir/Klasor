@@ -8,6 +8,7 @@ use crate::pack::Kind;
 use crate::ui::*;
 use crate::window::Win;
 use crate::{desktop, facts, format, pick, sidebar, system, theme, thumbs};
+use crate::shot::Line;
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib, pango};
 use std::cell::{Cell, RefCell};
@@ -202,7 +203,7 @@ pub fn rename_many(w: &Rc<Win>, v: Vec<Entry>) {
         d.body.append(p);
     }
     // things to put in: they are written in the user's language in between
-    const PARTS: [(&str, &str); 4] = [("rn_n", names::NUMBER), ("rn_date", names::DATE), ("rn_today", names::TODAY), ("rn_name", names::NAME)];
+    const PARTS: [(&str, &str); 5] = [("rn_n", names::NUMBER), ("rn_date", names::DATE), ("rn_taken", names::TAKEN), ("rn_today", names::TODAY), ("rn_name", names::NAME)];
     let last = Rc::new(RefCell::new(after.clone()));
     for e in [&before, &after, &text] {
         let (l, e2) = (last.clone(), e.downgrade());
@@ -214,6 +215,7 @@ pub fn rename_many(w: &Rc<Win>, v: Vec<Entry>) {
     let hint = css(label(tr("rn_put")), "dim");
     parts.append(&hint);
     let mut old_name = None;
+    let photos = v.iter().any(|e| !e.is_dir && crate::shot::may_know(&e.ext()));
     for (k, _) in PARTS {
         let l = last.clone();
         let b = css(button("", Some(tr(k)), "", move || {
@@ -226,6 +228,10 @@ pub fn rename_many(w: &Rc<Win>, v: Vec<Entry>) {
             e.set_position(at);
         }), "seg");
         parts.append(&b);
+        if k == "rn_taken" {
+            b.set_tooltip_text(Some(tr("rn_taken_tip")));
+            b.set_visible(photos);
+        }
         old_name = Some(b);
     }
     d.body.append(&parts);
@@ -305,11 +311,13 @@ pub fn rename_many(w: &Rc<Win>, v: Vec<Entry>) {
     let v = Rc::new(v);
     // names already in those folders, read aside so that nothing waits
     let taken: Rc<RefCell<std::collections::HashSet<std::path::PathBuf>>> = Rc::default();
+    // when each photo was taken, also read aside; None until that is done
+    let times: Rc<RefCell<Option<Vec<Option<i64>>>>> = Rc::new(RefCell::new((!photos).then(Vec::new)));
     let result: Rc<RefCell<Vec<(std::path::PathBuf, String)>>> = Rc::default();
     let go: Rc<RefCell<Option<gtk::Button>>> = Rc::default();
     let show: Rc<dyn Fn()> = {
         let (find, with, before, after, text, case, start) = (find.clone(), with.clone(), before.clone(), after.clone(), text.clone(), case.clone(), start.clone());
-        let (v, taken, result, go, mode, from) = (v.clone(), taken.clone(), result.clone(), go.clone(), mode.clone(), from.clone());
+        let (v, taken, times, result, go, mode, from) = (v.clone(), taken.clone(), times.clone(), result.clone(), go.clone(), mode.clone(), from.clone());
         Rc::new(move || {
             let get = |e: &gtk::Entry| PARTS.iter().fold(e.text().to_string(), |s, (k, t)| s.replace(&format!("{{{}}}", tr(k)), t));
             let how = match mode.get() {
@@ -322,7 +330,12 @@ pub fn rename_many(w: &Rc<Win>, v: Vec<Entry>) {
                 How::Add { before, after } => before.contains(names::NUMBER) || after.contains(names::NUMBER),
                 How::New { .. } => true,
             });
-            let old: Vec<names::Old> = v.iter().map(|e| names::Old { name: &e.name, is_dir: e.is_dir, mtime: e.mtime }).collect();
+            let old: Vec<names::Old> = v.iter().enumerate().map(|(i, e)| names::Old { name: &e.name, is_dir: e.is_dir, mtime: e.mtime, taken: times.borrow().as_ref().and_then(|t| *t.get(i)?) }).collect();
+            let wait = times.borrow().is_none() && match &how {
+                How::Replace { .. } => false,
+                How::Add { before, after } => before.contains(names::TAKEN) || after.contains(names::TAKEN),
+                How::New { text } => text.contains(names::TAKEN),
+            };
             let new = names::plan(&old, &how, start.text().trim().parse().unwrap_or(1));
             let all: Vec<_> = v.iter().map(|e| e.path.clone()).zip(new).collect();
             let bad = names::clashes(&all, |_, to| taken.borrow().contains(to));
@@ -332,7 +345,7 @@ pub fn rename_many(w: &Rc<Win>, v: Vec<Entry>) {
             sum.set_text(&if b > 0 { crate::i18n::count("rn_bad1", "rn_bad", b) } else if n == 0 { tr("rn_sum0").into() } else { crate::i18n::count("rn_sum1", "rn_sum", n) });
             if b > 0 { sum.add_css_class("warn") } else { sum.remove_css_class("warn") }
             if let Some(g) = &*go.borrow() {
-                g.set_sensitive(n > 0 && b == 0);
+                g.set_sensitive(n > 0 && b == 0 && !wait);
             }
             result.replace(all);
         })
@@ -375,7 +388,7 @@ pub fn rename_many(w: &Rc<Win>, v: Vec<Entry>) {
     d.cancel();
     turn(0);
     let dirs: std::collections::HashSet<_> = v.iter().filter_map(|e| e.path.parent().map(|p| p.to_path_buf())).collect();
-    let alive = d.window.downgrade();
+    let (alive, show2) = (d.window.downgrade(), show.clone());
     glib::spawn_future_local(async move {
         let all = crate::pool::run(move || dirs.iter().filter_map(|d| std::fs::read_dir(d).ok()).flatten().flatten().map(|e| e.path()).collect()).await;
         if let (Some(a), Some(_)) = (all, alive.upgrade()) {
@@ -383,6 +396,16 @@ pub fn rename_many(w: &Rc<Win>, v: Vec<Entry>) {
             show();
         }
     });
+    if photos {
+        let (all, show, alive) = (v.iter().map(|e| (e.path.clone(), e.ext())).collect::<Vec<_>>(), show2, d.window.downgrade());
+        glib::spawn_future_local(async move {
+            let t = crate::pool::run(move || all.iter().map(|(p, x)| crate::shot::taken(p, x)).collect()).await;
+            if alive.upgrade().is_some() {
+                times.replace(Some(t.unwrap_or_default()));
+                show();
+            }
+        });
+    }
     d.window.present();
     find.grab_focus();
 }
@@ -801,6 +824,14 @@ pub fn describe_entry(into: &gtk::Box, e: &Entry, big: bool, scale: i32) -> Arc<
                 i.set_thumb(t);
             }
         });
+    } else if !e.is_dir && big && format::kind(&e.ext()).key == "k_audio" {
+        let (i, e) = (ic.downgrade(), e.clone());
+        glib::spawn_future_local(async move {
+            if let (Some(t), Some(i)) = (thumbs::cover(&e, 160 * scale).await, i.upgrade()) {
+                i.set_size(160);
+                i.set_thumb(t);
+            }
+        });
     }
     let kind = tr(if e.is_dir { "k_folder" } else { format::kind(&e.ext()).key });
     let raw = if e.path.parent().is_none() || system::mounts().iter().any(|m| m.path == e.path) || config::get(|c| c.servers.iter().any(|s| s.path.as_ref() == Some(&e.path))) { system::title(&e.path) } else { system::place_of(&e.path).map(|p| tr(p).to_string()).unwrap_or(format::name(&e.name, e.is_dir, true)) };
@@ -899,8 +930,16 @@ pub fn describe_entry(into: &gtk::Box, e: &Entry, big: bool, scale: i32) -> Arc<
         }
         let e = e.clone();
         glib::spawn_future_local(async move {
-            if let Some(f) = crate::pool::run(move || facts::read(&e)).await.flatten() {
-                put(1, f.label(), f.text());
+            if let Some((f, more)) = crate::pool::run(move || (facts::read(&e), crate::shot::read(&e))).await {
+                if let Some(f) = f {
+                    put(1, f.label(), f.text());
+                }
+                for (i, l) in more.into_iter().enumerate() {
+                    match l {
+                        Line::Taken(t) => put(20, tr("ph_taken"), format::date(t, &style, true)),
+                        Line::Text(k, s) => put(21 + i as u8, tr(k), s),
+                    }
+                }
             }
         });
     }
@@ -1133,6 +1172,9 @@ impl Set {
         self.sw(tr("s_ext"), c.ext, |c, v| c.ext = v);
         self.sw(tr("s_hidden"), c.hidden, |c, v| c.hidden = v);
         self.sw(tr("s_info"), c.info, |c, v| c.info = v);
+        self.heading(tr("look"));
+        self.sw(tr("s_look_play"), c.look_play, |c, v| c.look_play = v);
+        self.sw(tr("s_look_facts"), c.look_facts, |c, v| c.look_facts = v);
         self.heading(tr("s_cols"));
         self.sw(tr("s_times"), c.times, |c, v| c.times = v);
         for k in config::COLUMNS.iter().copied().filter(|k| *k != "name") {

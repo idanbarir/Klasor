@@ -4,9 +4,11 @@
 use crate::doc::{self, Align, Para};
 use crate::files::Entry;
 use crate::i18n::{rtl, tr, trn};
+use crate::sheet::Sheet;
+use crate::shot::{self, Line};
 use crate::ui::*;
 use crate::window::Win;
-use crate::{dialogs, format, pdf, thumbs};
+use crate::{config, dialogs, facts, format, pdf, sheet, thumbs};
 use gtk::prelude::*;
 use gtk::{gdk, glib, pango};
 use std::cell::{Cell, RefCell};
@@ -30,11 +32,16 @@ struct Look {
     work: RefCell<Vec<glib::JoinHandle<()>>>,
     stop: RefCell<Arc<AtomicBool>>,
     scroll: RefCell<Option<gtk::ScrolledWindow>>,
+    /// What plays now.
+    media: RefCell<Option<gtk::MediaFile>>,
+    /// Goes to the next sheet or back.
+    turn: RefCell<Option<Box<dyn Fn(i32)>>>,
 }
 enum Found {
     Text(String, bool, bool),
     Doc(Vec<Para>, bool),
     Pdf(Vec<(f64, f64)>, bool),
+    Sheets(Vec<Sheet>),
     Note(&'static str),
 }
 
@@ -83,6 +90,8 @@ pub fn open(w: &Rc<Win>) -> bool {
         work: RefCell::default(),
         stop: RefCell::default(),
         scroll: RefCell::default(),
+        media: RefCell::default(),
+        turn: RefCell::default(),
     });
     let go = |d: i32| {
         let l = Rc::downgrade(&l);
@@ -139,6 +148,28 @@ impl Look {
     }
     fn key(self: &Rc<Self>, key: gdk::Key, m: gdk::ModifierType) -> bool {
         use gdk::Key as K;
+        let (ctrl, shift) = (m.contains(gdk::ModifierType::CONTROL_MASK), m.contains(gdk::ModifierType::SHIFT_MASK));
+        if let Some(f) = self.media.borrow().as_ref() {
+            match key {
+                K::space if ctrl => {
+                    f.set_playing(!f.is_playing());
+                    return true;
+                }
+                // time goes to the right in every language, as on the slider
+                K::Left | K::Right if shift => {
+                    let to = f.timestamp() + if key == K::Right { 10_000_000 } else { -10_000_000 };
+                    f.seek(to.clamp(0, f.duration().max(0)));
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        if ctrl && matches!(key, K::Page_Down | K::Page_Up) {
+            if let Some(t) = self.turn.borrow().as_ref() {
+                t(if key == K::Page_Down { 1 } else { -1 });
+            }
+            return true;
+        }
         if m.intersects(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::ALT_MASK) {
             return false;
         }
@@ -167,6 +198,11 @@ impl Look {
     fn drop_work(&self) {
         self.stop.borrow().store(true, Ordering::Relaxed);
         self.work.take().into_iter().for_each(|h| h.abort());
+        self.turn.take();
+        if let Some(f) = self.media.take() {
+            f.pause();
+            f.clear();
+        }
     }
     fn spawn(&self, f: impl std::future::Future<Output = ()> + 'static) {
         self.work.borrow_mut().push(glib::spawn_future_local(f));
@@ -193,6 +229,9 @@ impl Look {
         if e.size == 0 {
             return self.card(&e, "look_empty");
         }
+        if matches!(kind, "k_audio" | "k_video") {
+            return self.play(&e, kind == "k_video");
+        }
         let l = Rc::downgrade(self);
         // what was there stays until the new one is ready, unless that takes long
         self.spawn(async move {
@@ -213,10 +252,15 @@ impl Look {
                     None => thumbs::get(&e, 1024).await,
                     t => t,
                 };
+                let e2 = e.clone();
+                let more = match config::get(|c| c.look_facts) {
+                    true => crate::pool::run(move || shot::read(&e2)).await.unwrap_or_default(),
+                    _ => vec![],
+                };
                 let Some(l) = l.upgrade() else { return };
                 l.ready();
                 return match t {
-                    Some(t) => l.picture(&t),
+                    Some(t) => l.picture(&t, &more),
                     None => l.card(&e, "look_none"),
                 };
             }
@@ -228,6 +272,7 @@ impl Look {
                 Some(Found::Text(s, mono, more)) => l.text(more, mono, |b| b.set_text(&s)),
                 Some(Found::Doc(v, more)) => l.text(more, false, |b| fill(b, &v)),
                 Some(Found::Pdf(v, more)) => l.pdf(&e, v, more),
+                Some(Found::Sheets(v)) => l.sheets(v),
                 Some(Found::Note(n)) => l.card(&e, n),
                 None => l.card(&e, "look_none"),
             }
@@ -241,6 +286,9 @@ impl Look {
     }
     /// Nothing to draw: the icon and what is known.
     fn card(&self, e: &Entry, note: &str) {
+        self.put(&self.about(e, note), None);
+    }
+    fn about(&self, e: &Entry, note: &str) -> gtk::Box {
         let b = css(vbox(0), "card");
         b.set_size_request(380, -1);
         b.set_halign(gtk::Align::Center);
@@ -251,9 +299,118 @@ impl Look {
             l.set_margin_top(12);
             b.append(&l);
         }
-        self.put(&b, None);
+        b
     }
-    fn picture(&self, t: &gdk::Texture) {
+    /// Sound and film.
+    fn play(self: &Rc<Self>, e: &Entry, film: bool) {
+        let f = gtk::MediaFile::for_filename(&e.path);
+        let bar = gtk::MediaControls::new(Some(&f));
+        // time goes to the right in every language
+        every(bar.upcast_ref(), &|w| w.set_direction(gtk::TextDirection::Ltr));
+        if film {
+            // done here, since the player does not
+            let p = match matches!(e.ext().as_str(), "mp4" | "m4v" | "mov").then(|| facts::turn(&e.path)).unwrap_or(0) {
+                0 => gtk::Picture::for_paintable(&f),
+                n => gtk::Picture::for_paintable(&turned::Turned::new(f.upcast_ref(), n)),
+            };
+            p.set_vexpand(true);
+            p.set_hexpand(true);
+            let g = gtk::GestureClick::new();
+            let f2 = f.downgrade();
+            g.connect_released(move |_, _, _, _| if let Some(f) = f2.upgrade() { f.set_playing(!f.is_playing()) });
+            p.add_controller(g);
+            let all = vbox(0);
+            all.append(&p);
+            all.append(&css(bar, "lookfoot"));
+            self.put(&all, None);
+        } else {
+            let b = self.about(e, "");
+            bar.set_margin_top(14);
+            b.append(&bar);
+            self.put(&b, None);
+        }
+        // a missing decoder shows only now
+        let (l, e) = (Rc::downgrade(self), e.clone());
+        let failed = move || {
+            let l = l.clone();
+            let e = e.clone();
+            glib::idle_add_local_once(move || if let Some(l) = l.upgrade().filter(|l| l.entry.borrow().path == e.path) {
+                l.media.take();
+                l.card(&e, "look_play");
+            });
+        };
+        if f.error().is_some() {
+            return failed();
+        }
+        f.connect_error_notify(move |f| if f.error().is_some() { failed() });
+        if config::get(|c| c.look_play) {
+            f.play();
+        }
+        self.media.replace(Some(f));
+    }
+    fn sheets(self: &Rc<Self>, v: Vec<Sheet>) {
+        let all = vbox(0);
+        let place = vbox(0);
+        place.set_vexpand(true);
+        all.append(&place);
+        let more = self.more();
+        all.append(&more);
+        let bar = hbox(6);
+        let v = Rc::new(v);
+        let now = Rc::new(Cell::new(usize::MAX));
+        let tabs: Rc<Vec<gtk::Button>> = Rc::new(v.iter().map(|s| {
+            let b = css(gtk::Button::with_label(&format::isolate(&s.name)), "seg");
+            b.set_focusable(false);
+            bar.append(&b);
+            b
+        }).collect());
+        let go: Rc<dyn Fn(usize)> = {
+            let (l, v, tabs, now, place) = (Rc::downgrade(self), v.clone(), tabs.clone(), now.clone(), place.downgrade());
+            Rc::new(move |i| {
+                let (Some(l), Some(place)) = (l.upgrade(), place.upgrade()) else { return };
+                if now.replace(i) == i {
+                    return;
+                }
+                clear(&place);
+                let s = l.table(&v[i]);
+                place.append(&s);
+                l.scroll.replace(s.downcast().ok());
+                more.set_visible(v[i].more);
+                for (k, b) in tabs.iter().enumerate() {
+                    if k == i { b.add_css_class("on") } else { b.remove_css_class("on") }
+                }
+            })
+        };
+        for (i, b) in tabs.iter().enumerate() {
+            let go = go.clone();
+            b.connect_clicked(move |_| go(i));
+        }
+        if v.len() > 1 {
+            let s = css(gtk::ScrolledWindow::new(), "lookfoot");
+            s.set_vscrollbar_policy(gtk::PolicyType::Never);
+            s.set_child(Some(&bar));
+            all.append(&s);
+        }
+        self.put(&all, None);
+        // to the sheet where the words were found
+        let first = (!self.terms.none()).then(|| v.iter().position(|s| crate::grid::Content::hit(s, &self.terms).is_some())).flatten();
+        go(first.unwrap_or(0));
+        let n = v.len() as i32;
+        self.turn.replace(Some(Box::new(move |d| go((now.get() as i32 + d).clamp(0, n - 1) as usize))));
+    }
+    fn table(&self, s: &Sheet) -> gtk::Widget {
+        if s.rows.is_empty() {
+            let l = css(gtk::Label::new(Some(tr("look_blank"))), "dim");
+            l.set_vexpand(true);
+            return l.upcast();
+        }
+        let p = crate::grid::show(s, &self.terms);
+        if let Some(g) = p.child() {
+            describe(&g, tr("look_table"));
+        }
+        p.upcast()
+    }
+    fn picture(&self, t: &gdk::Texture, more: &[Line]) {
         let p = gtk::Picture::for_paintable(t);
         p.set_content_fit(gtk::ContentFit::ScaleDown);
         p.set_can_shrink(true);
@@ -262,7 +419,24 @@ impl Look {
         }
         p.set_hexpand(true);
         p.set_vexpand(true);
-        self.put(&p, None);
+        let style = config::get(|c| c.date.clone());
+        // the rest is in the info panel
+        let v: Vec<String> = more.iter().filter_map(|l| match l {
+            Line::Taken(t) => Some(format::date(*t, &style, true)),
+            Line::Text("ph_camera" | "ph_how", s) => Some(s.clone()),
+            _ => None,
+        }).collect();
+        if v.is_empty() {
+            return self.put(&p, None);
+        }
+        let l = css(gtk::Label::new(Some(&v.join("   ·   "))), "lookfoot");
+        l.set_ellipsize(pango::EllipsizeMode::End);
+        l.set_selectable(true);
+        l.set_focusable(false);
+        let all = vbox(0);
+        all.append(&p);
+        all.append(&l);
+        self.put(&all, None);
     }
     fn text(&self, more: bool, mono: bool, put: impl FnOnce(&gtk::TextBuffer)) {
         let v = gtk::TextView::new();
@@ -320,6 +494,7 @@ impl Look {
     }
     fn more(&self) -> gtk::Label {
         let l = css(gtk::Label::new(Some(tr("look_more"))), "dim small");
+        l.set_halign(gtk::Align::Center);
         l.set_wrap(true);
         l.set_margin_top(8);
         l.set_margin_bottom(8);
@@ -430,12 +605,87 @@ impl Look {
     }
 }
 
+/// A film that is shown turned.
+mod turned {
+    use gtk::subclass::prelude::*;
+    use gtk::{gdk, glib, graphene, prelude::*};
+    use std::cell::{Cell, OnceCell};
+
+    #[derive(Default)]
+    pub struct Inner {
+        of: OnceCell<gdk::Paintable>,
+        quarters: Cell<u8>,
+    }
+    #[glib::object_subclass]
+    impl ObjectSubclass for Inner {
+        const NAME: &'static str = "KlasorTurned";
+        type Type = Turned;
+        type Interfaces = (gdk::Paintable,);
+    }
+    impl ObjectImpl for Inner {}
+    impl Inner {
+        fn side(&self) -> bool {
+            self.quarters.get() % 2 == 1
+        }
+    }
+    impl PaintableImpl for Inner {
+        fn intrinsic_width(&self) -> i32 {
+            self.of.get().map_or(0, |p| if self.side() { p.intrinsic_height() } else { p.intrinsic_width() })
+        }
+        fn intrinsic_height(&self) -> i32 {
+            self.of.get().map_or(0, |p| if self.side() { p.intrinsic_width() } else { p.intrinsic_height() })
+        }
+        fn intrinsic_aspect_ratio(&self) -> f64 {
+            let r = self.of.get().map_or(0., |p| p.intrinsic_aspect_ratio());
+            if self.side() && r > 0. { 1. / r } else { r }
+        }
+        fn snapshot(&self, s: &gdk::Snapshot, w: f64, h: f64) {
+            let (Some(p), Some(s)) = (self.of.get(), s.downcast_ref::<gtk::Snapshot>()) else { return };
+            let (a, b) = if self.side() { (h, w) } else { (w, h) };
+            s.save();
+            s.translate(&graphene::Point::new(w as f32 / 2., h as f32 / 2.));
+            s.rotate(self.quarters.get() as f32 * 90.);
+            s.translate(&graphene::Point::new(-a as f32 / 2., -b as f32 / 2.));
+            p.snapshot(s, a, b);
+            s.restore();
+        }
+    }
+    glib::wrapper! {
+        pub struct Turned(ObjectSubclass<Inner>) @implements gdk::Paintable;
+    }
+    impl Turned {
+        pub fn new(of: &gdk::Paintable, quarters: u8) -> Self {
+            let t: Self = glib::Object::new();
+            t.imp().quarters.set(quarters);
+            let (a, b) = (t.downgrade(), t.downgrade());
+            of.connect_invalidate_contents(move |_| if let Some(t) = a.upgrade() { t.invalidate_contents() });
+            of.connect_invalidate_size(move |_| if let Some(t) = b.upgrade() { t.invalidate_size() });
+            let _ = t.imp().of.set(of.clone());
+            t
+        }
+    }
+}
+fn every(w: &gtk::Widget, f: &dyn Fn(&gtk::Widget)) {
+    f(w);
+    let mut k = w.first_child();
+    while let Some(x) = k {
+        every(&x, f);
+        k = x.next_sibling();
+    }
+}
 /// Reads the file; runs aside.
 fn find(e: &Entry, kind: &str) -> Found {
     let ext = e.ext();
     match ext.as_str() {
         "pdf" => return pdf::pages(&e.path).map_or(Found::Note("look_locked"), |(v, m)| Found::Pdf(v, m)),
         "docx" | "docm" | "dotx" | "odt" | "ott" => return doc::read(&e.path, &ext).map_or(Found::Note("look_locked"), |(v, m)| Found::Doc(v, m)),
+        "xlsx" | "xlsm" | "ods" => return sheet::read(&e.path, &ext).map_or(Found::Note("look_locked"), Found::Sheets),
+        "csv" | "tsv" => {
+            // one column is easier to read as text
+            if let Some(v) = sheet::read(&e.path, &ext).filter(|v| v[0].wide() > 1) {
+                return Found::Sheets(v);
+            }
+        }
         _ => {}
     }
     let known = matches!(kind, "k_text" | "k_code" | "k_web");

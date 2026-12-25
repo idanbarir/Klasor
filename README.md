@@ -19,7 +19,8 @@ Klasor is meant to need no getting used to: if you have ever used a file manager
 - **New file** from a blank (text, Word, Excel, PowerPoint, Markdown; right to left in Hebrew) or from your own templates folder
 - **Two folders side by side** in any tab, with dragging, copying and moving between them; split tabs come back when Klasor opens again
 - **Compare two folders** and everything inside them: what is missing, what is newer, and copying it over in one click. A newer file is never replaced by an older one, and what is replaced goes to the trash
-- **Quick look** with Space: PDF, pictures, Word and OpenDocument texts, and plain text, without opening an app
+- **Quick look** with Space: PDF, pictures, Word and OpenDocument texts, sheets (XLSX, ODS, CSV) as tables, sound, video and plain text, without opening an app
+- Photo details: when it was taken, camera, exposure and place; title, artist and cover for music. The date a photo was taken can go into its name when renaming many files
 - **Rename many files at once**: replace text, add text or a date, or number them, with every new name shown before anything happens
 - **What takes up space**: any folder or drive as rectangles by size that you can step into, beside a list from the largest to the smallest
 - New folder, copy, cut, paste, move, rename (click a selected name, or F2), trash and restore, all with **undo and redo**
@@ -48,7 +49,7 @@ All of this lives in [`src/ops.rs`](src/ops.rs), with its tests.
 
 ## Next
 
-A richer quick look (sheets, sound, video, photo details), then your own actions in the right-click menu, and tags.
+Your own actions in the right-click menu and permissions that can be changed, then tags.
 
 ## Install
 
@@ -75,6 +76,8 @@ cargo run --release
 | Ctrl+Z, Ctrl+Y | Undo, redo |
 | Ctrl+Shift+N, F2 | New folder, rename (one file or many) |
 | Space | Quick look; arrows go to the next file |
+| Ctrl+Space, Shift+← → | In Quick look: play or pause, 10 seconds back or forward |
+| Ctrl+PageUp, Ctrl+PageDown | In Quick look: previous or next sheet |
 | F1 | All the shortcuts |
 | Ctrl+F, Ctrl+Shift+F | Search by name, search inside files |
 | F3 | Two sides, or back to one |
