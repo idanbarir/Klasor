@@ -113,7 +113,7 @@ pub fn compare(left: &Path, right: &Path, hidden: bool, stop: &AtomicBool, seen:
                 (Some(_), None) => Is::OnlyLeft,
                 _ => Is::OnlyRight,
             };
-            let facts = |p: &Path, m: Option<Metadata>| m.map(|m| Facts { dir: m.is_dir(), size: if m.is_dir() { files::tree_size(p, stop).map_or(0, |s| s.0) } else { m.len() }, mtime: m.mtime() });
+            let facts = |p: &Path, m: Option<Metadata>| m.map(|m| Facts { dir: m.is_dir(), size: if m.is_dir() { files::tree_size_told(p, stop, &|| { seen.fetch_add(1, Ordering::Relaxed); }).map_or(0, |s| s.0) } else { m.len() }, mtime: m.mtime() });
             f.rows.push(Row { left: facts(&pa, ma), right: facts(&pb, mb), other: Some(rel2).filter(|r| *r != rel), rel, is });
         }
     }
@@ -272,6 +272,16 @@ mod tests {
         assert!(m.bad.is_empty());
         // never a folder with its own parent
         assert!(!mergeable(&a.join("in"), &a) && !mergeable(&a, &a.join("in")) && !mergeable(&a, &a));
+    }
+    #[test]
+    fn counts_in_a_folder_that_is_missing_too() {
+        let t = tempfile::tempdir().unwrap();
+        let (a, b) = (t.path().join("a"), t.path().join("b"));
+        fs::create_dir(&b).unwrap();
+        (0..30).for_each(|i| put(a.join(format!("only/{i}")), b"1", 1000));
+        let seen = AtomicUsize::new(0);
+        let f = compare(&a, &b, false, &AtomicBool::new(false), &seen).unwrap();
+        assert_eq!((f.rows.len(), f.rows[0].left.unwrap().size, seen.into_inner()), (1, 30, 31));
     }
     #[test]
     fn finds_every_kind_of_difference() {

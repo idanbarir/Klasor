@@ -343,6 +343,10 @@ pub fn count(dir: &Path, hidden: bool) -> Option<usize> {
 }
 /// Size and number of files below a folder; `None` when stopped.
 pub fn tree_size(dir: &Path, stop: &AtomicBool) -> Option<(u64, usize)> {
+    tree_size_told(dir, stop, &|| {})
+}
+/// The same, and tells of each thing it comes by.
+pub fn tree_size_told(dir: &Path, stop: &AtomicBool, seen: &dyn Fn()) -> Option<(u64, usize)> {
     if let Some((file, inner)) = pack::split(dir) {
         let l = pack::list(&file, stop).ok()?;
         return Some(once(l.iter().filter(|i| i.what == pack::What::File && i.path.starts_with(&inner))).fold((0, 0), |(s, n), i| (s + i.size, n + 1)));
@@ -357,6 +361,7 @@ pub fn tree_size(dir: &Path, stop: &AtomicBool) -> Option<(u64, usize)> {
             if stop.load(Ordering::Relaxed) {
                 return None;
             }
+            seen();
             match f.file_type() {
                 Ok(t) if t.is_dir() => todo.push(f.path()),
                 Ok(t) if t.is_file() => {

@@ -480,16 +480,26 @@ fn wanted(ext: &str, size: u64) -> bool {
         },
     }
 }
+/// A small file can unpack into endless text. Enough of it to search in, and
+/// enough reading to get there.
+const MOST_TEXT: usize = 32 << 20;
+const MOST_READ: u64 = 400 << 20;
 fn extract(p: &Path, ext: &str) -> Option<String> {
     let parts = |want: &dyn Fn(&str) -> bool, read: &dyn Fn(&str, &mut String)| -> Option<String> {
         let mut z = zip::ZipArchive::new(std::fs::File::open(p).ok()?).ok()?;
         let mut names: Vec<String> = z.file_names().filter(|n| want(n)).map(Into::into).collect();
         // slide10 comes after slide9
         names.sort_by_key(|n| (n.len(), n.clone()));
-        let mut out = String::new();
+        let (mut out, mut left) = (String::new(), MOST_READ);
         for n in names {
+            if out.len() >= MOST_TEXT || left == 0 {
+                break;
+            }
             let mut s = String::new();
-            if z.by_name(&n).ok()?.take(60 << 20).read_to_string(&mut s).is_ok() {
+            let mut part = z.by_name(&n).ok()?.take(left.min(60 << 20));
+            let whole = part.read_to_string(&mut s).is_ok();
+            left -= left.min(60 << 20) - part.limit();
+            if whole {
                 read(&s, &mut out);
                 out.push('\n');
             }
@@ -690,6 +700,21 @@ mod tests {
         z.write_all("<w><c t=\"inlineStr\"><is><t>אחד</t></is></c><c><v>5</v></c><c t=\"inlineStr\"><is><t>שתיים</t></is></c></w>".as_bytes()).unwrap();
         z.finish().unwrap();
         assert_eq!(extract(t.path(), "xlsx").unwrap().split_whitespace().collect::<Vec<_>>(), ["אחד", "שתיים"]);
+    }
+    #[test]
+    fn endless_text_ends() {
+        use std::io::Write;
+        let t = tempfile::NamedTempFile::new().unwrap();
+        let mut z = zip::ZipWriter::new(t.reopen().unwrap());
+        let much = "word ".repeat(200_000);
+        for i in 0..50 {
+            z.start_file(format!("{i}.html"), zip::write::SimpleFileOptions::default()).unwrap();
+            z.write_all(if i == 0 { b"<p>first</p>" } else { much.as_bytes() }).unwrap();
+        }
+        z.finish().unwrap();
+        assert!(t.path().metadata().unwrap().len() < 1 << 20);
+        let s = extract(t.path(), "epub").unwrap();
+        assert!(s.starts_with("first") && (MOST_TEXT..MOST_TEXT + much.len() + 2).contains(&s.len()), "{}", s.len());
     }
     #[test]
     fn letters_by_what_they_say() {
