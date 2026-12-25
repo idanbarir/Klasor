@@ -1045,7 +1045,10 @@ impl Win {
             b.set_sensitive(match k {
                 Need::Any => n > 0,
                 Need::Paste => paste,
-                Need::Undo => work::can_undo(),
+                Need::Undo => {
+                    b.set_tooltip_text(Some(&format!("{} (Ctrl+Z)", work::undo_name(false))));
+                    work::can_undo()
+                }
                 Need::Full => len > 0,
             });
         }
@@ -1257,7 +1260,7 @@ impl Win {
         ui.info.append(&b);
     }
     pub fn toast_undo(self: &Rc<Self>, t: &str) {
-        self.toast(t);
+        self.toast_for(t, 7000);
         self.ui().toast_undo.set_visible(true);
         self.ui().toast.set_can_target(true);
     }
@@ -1269,6 +1272,9 @@ impl Win {
         if undo { self.toast_undo(&now) } else { self.toast(&now) }
     }
     pub fn toast(self: &Rc<Self>, t: &str) {
+        self.toast_for(t, 5000);
+    }
+    fn toast_for(self: &Rc<Self>, t: &str, ms: u64) {
         let ui = self.ui();
         ui.toast_undo.set_visible(false);
         ui.toast.set_can_target(false);
@@ -1277,7 +1283,7 @@ impl Win {
         let n = self.toasts.get() + 1;
         self.toasts.set(n);
         let w = Rc::downgrade(self);
-        glib::timeout_add_local_once(std::time::Duration::from_millis(if ui.toast_undo.is_visible() { 7000 } else { 5000 }), move || {
+        glib::timeout_add_local_once(std::time::Duration::from_millis(ms), move || {
             if let Some(w) = w.upgrade().filter(|w| w.toasts.get() == n) {
                 w.ui().toast.set_reveal_child(false);
             }
@@ -1917,8 +1923,8 @@ impl Win {
                 item("ren", tr("tg_edit"), "", move || tagging::edit(&w, w.window.upcast_ref(), Some(t.clone()), || {})),
                 Row::Sep,
                 item("ok", tr("select_all"), "Ctrl+A", on(|w| { w.tab().sel.select_all(); })),
-                item_if(work::can_undo(), "undo", tr("undo"), "Ctrl+Z", on(work::undo)),
-                item_if(work::can_redo(), "redo", tr("redo"), "Ctrl+Y", on(work::redo)),
+                item_if(work::can_undo(), "undo", work::undo_name(false), "Ctrl+Z", on(work::undo)),
+                item_if(work::can_redo(), "redo", work::undo_name(true), "Ctrl+Y", on(work::redo)),
                 item("refresh", tr("refresh"), "F5", on(|w| w.tab().load(w, None))),
             ]);
         } else if self.in_list() {
@@ -1926,8 +1932,8 @@ impl Win {
                 item_if(self.tab().len() > 0, "l/eraser", tr("re_clear"), "", on(work::clear_recent)),
                 Row::Sep,
                 item("ok", tr("select_all"), "Ctrl+A", on(|w| { w.tab().sel.select_all(); })),
-                item_if(work::can_undo(), "undo", tr("undo"), "Ctrl+Z", on(work::undo)),
-                item_if(work::can_redo(), "redo", tr("redo"), "Ctrl+Y", on(work::redo)),
+                item_if(work::can_undo(), "undo", work::undo_name(false), "Ctrl+Z", on(work::undo)),
+                item_if(work::can_redo(), "redo", work::undo_name(true), "Ctrl+Y", on(work::redo)),
                 item("refresh", tr("refresh"), "F5", on(|w| w.tab().load(w, None))),
                 item(if config::get(|c| c.hidden) { "ok" } else { "" }, tr("hidden"), "Ctrl+H", on(|w| w.toggle_hidden())),
             ]);
@@ -1964,8 +1970,8 @@ impl Win {
         }
         r.push(Row::Sep);
         r.push(item("ok", tr("select_all"), "Ctrl+A", on(|w| { w.tab().sel.select_all(); })));
-        r.push(item_if(work::can_undo(), "undo", tr("undo"), "Ctrl+Z", on(work::undo)));
-        r.push(item_if(work::can_redo(), "redo", tr("redo"), "Ctrl+Y", on(work::redo)));
+        r.push(item_if(work::can_undo(), "undo", work::undo_name(false), "Ctrl+Z", on(work::undo)));
+        r.push(item_if(work::can_redo(), "redo", work::undo_name(true), "Ctrl+Y", on(work::redo)));
         r.push(item("refresh", tr("refresh"), "F5", on(|w| w.tab().load(w, None))));
         r.push(item(if config::get(|c| c.hidden) { "ok" } else { "" }, tr("hidden"), "Ctrl+H", on(|w| w.toggle_hidden())));
         if has("properties") {

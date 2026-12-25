@@ -27,8 +27,53 @@ pub struct Report {
     /// Names that the drive did not take as they were: before, and now.
     pub fitted: Vec<(String, String)>,
 }
-/// What was done, and when it was finished.
-type Past = (Vec<Step>, std::time::SystemTime);
+/// What was done, when it was finished, and what to call it.
+type Past = (Vec<Step>, std::time::SystemTime, What);
+/// A name for something that was done, in the words of now: the key of its
+/// kind, the one name it was about, and how many there were.
+#[derive(Clone)]
+struct What(&'static str, Option<PathBuf>, usize);
+impl What {
+    fn of(s: &[Step]) -> What {
+        let trash = |p: &Path| p.ancestors().any(|a| Ops::user().is_trash(a));
+        let kind = |s: &Step| match s {
+            Step::Moved { from, .. } if trash(from) => "u_restore",
+            Step::Moved { from, to } if from.parent() == to.parent() => "u_rename",
+            Step::Moved { .. } => "u_move",
+            Step::Made { .. } => "u_make",
+            Step::Trashed { .. } => "u_trash",
+            Step::Mode { .. } => "u_mode",
+            Step::Tags { .. } => "u_tags",
+        };
+        // replacing puts away what was there; it is the new one that counts
+        let mut v: Vec<&Step> = s.iter().filter(|s| !matches!(s, Step::Trashed { .. })).collect();
+        if v.is_empty() {
+            v = s.iter().collect();
+        }
+        let k = v.first().map_or("u_other", |s| kind(s));
+        let name = match &v[..] {
+            [Step::Moved { from, to }] => Some(if k == "u_restore" { to } else { from }),
+            [Step::Made { path } | Step::Mode { path, .. } | Step::Tags { path, .. }] => Some(path),
+            [Step::Trashed { from, .. }] => Some(from),
+            _ => None,
+        };
+        What(if v.iter().all(|s| kind(s) == k) { k } else { "u_other" }, name.cloned(), v.len())
+    }
+    fn say(&self) -> String {
+        // short enough for a menu
+        let name = |p: &PathBuf| {
+            let n = short(p);
+            format::isolate(&if n.chars().count() > 30 { format!("{}…", n.chars().take(28).collect::<String>()) } else { n })
+        };
+        trn(self.0, self.1.as_ref().map_or_else(|| count("item1", "items", self.2), name))
+    }
+}
+/// "Undo: move of a.txt"
+pub fn undo_name(redo: bool) -> String {
+    let what = (if redo { &REDO } else { &UNDO }).with_borrow(|u| u.last().map(|l| l.2.say()));
+    let k = tr(if redo { "redo" } else { "undo" });
+    what.map_or(k.into(), |w| format!("{k}: {w}"))
+}
 thread_local! {
     static UNDO: RefCell<Vec<Past>> = const { RefCell::new(vec![]) };
     static REDO: RefCell<Vec<Past>> = const { RefCell::new(vec![]) };
@@ -53,7 +98,8 @@ pub fn stop_all() {
 fn remember(s: Vec<Step>) {
     if !s.is_empty() {
         UNDO.with_borrow_mut(|u| {
-            u.push((s, std::time::SystemTime::now()));
+            let what = What::of(&s);
+            u.push((s, std::time::SystemTime::now(), what));
             if u.len() > 100 {
                 u.remove(0);
             }
@@ -1027,7 +1073,11 @@ fn renamed(w: &Rc<Win>, o: &Ops, p2: &Path, r: Result<Step, Fault>, shy: bool) {
             // a new folder and its first name are undone together
             let fresh = UNDO.with_borrow(|u| matches!(u.last().map(|l| &l.0[..]), Some([Step::Made { path }]) if path == p2));
             if fresh {
-                UNDO.with_borrow_mut(|u| u.last_mut().unwrap().0 = vec![Step::Made { path: to.clone() }]);
+                UNDO.with_borrow_mut(|u| {
+                    let (s, l) = (vec![Step::Made { path: to.clone() }], u.last_mut().unwrap());
+                    l.2 = What::of(&s);
+                    l.0 = s;
+                });
                 w.toast(tr(if to.is_dir() { "done_folder" } else { "done_file" }));
             } else {
                 remember(vec![s]);
@@ -1201,27 +1251,27 @@ fn back(w: &Rc<Win>, redo: bool) {
         return w.toast(tr("busy"));
     }
     let from = if redo { &REDO } else { &UNDO };
-    let Some((s, when)) = from.with_borrow_mut(|u| u.pop()) else { return };
+    let Some((s, when, what)) = from.with_borrow_mut(|u| u.pop()) else { return };
     let made: Vec<PathBuf> = s.iter().filter_map(|s| match s { Step::Made { path } => Some(path.clone()), _ => None }).collect();
     let w = w.clone();
     glib::spawn_future_local(async move {
         // what was worked on since is not taken away without a word
         let worked = crate::pool::run(move || made.into_iter().filter(|p| ops::touched(p, when)).collect::<Vec<_>>()).await.unwrap_or_default();
         if worked.is_empty() {
-            return back_now(&w, s, redo);
+            return back_now(&w, s, what, redo);
         }
         let d = Dialog::ask(&w.window, tr("undo_worked"), &trn("undo_worked_note", say(&worked)));
         let s = Rc::new(RefCell::new(Some(s)));
-        let (a, b) = (w.clone(), s.clone());
+        let (a, b, c) = (w.clone(), s.clone(), what.clone());
         d.go(tr("undo_keep"), || {});
-        d.button(tr("undo_anyway"), "", move || if let Some(s) = b.take() { back_now(&a, s, redo) });
+        d.button(tr("undo_anyway"), "", move || if let Some(s) = b.take() { back_now(&a, s, c.clone(), redo) });
         d.window.connect_close_request(move |_| {
-            let s = s.clone();
+            let (s, what) = (s.clone(), what.clone());
             // after the button that closed it has had its say
             glib::idle_add_local_once(move || {
             // thought better of it: it can still be undone later
             if let Some(s) = s.take() {
-                (if redo { &REDO } else { &UNDO }).with_borrow_mut(|u| u.push((s, when)));
+                (if redo { &REDO } else { &UNDO }).with_borrow_mut(|u| u.push((s, when, what)));
             }
             });
             glib::Propagation::Proceed
@@ -1229,7 +1279,7 @@ fn back(w: &Rc<Win>, redo: bool) {
         d.window.present();
     });
 }
-fn back_now(w: &Rc<Win>, s: Vec<Step>, redo: bool) {
+fn back_now(w: &Rc<Win>, s: Vec<Step>, what: What, redo: bool) {
     let dir = w.dir();
     run(w, tr("work_other").into(), |_| 0, move |o, j, _| {
         let (steps, bad) = o.undo(&s, j);
@@ -1240,8 +1290,9 @@ fn back_now(w: &Rc<Win>, s: Vec<Step>, redo: bool) {
             w.select_in(&dir, here);
         }
         if !r.steps.is_empty() {
-            w.toast(tr(if redo { "redone" } else { "undone" }));
-            (if redo { &UNDO } else { &REDO }).with_borrow_mut(|u| u.push((r.steps, std::time::SystemTime::now())));
+            w.toast(&trn(if redo { "redone" } else { "undone" }, what.say()));
+            (if redo { &UNDO } else { &REDO }).with_borrow_mut(|u| u.push((r.steps, std::time::SystemTime::now(), what)));
+            w.update_actions();
         }
         or_for_good(w, r.bad);
     });
@@ -1474,6 +1525,21 @@ pub fn accept(w: &Rc<Win>, x: &impl IsA<gtk::Widget>, mark: bool, dest: impl Fn(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn what_undo_is_about() {
+        let p = |s: &str| PathBuf::from(s);
+        let moved = |a: &str, b: &str| Step::Moved { from: p(a), to: p(b) };
+        let gone = || Step::Trashed { from: p("/b/x"), file: p("/t/x") };
+        let of = |s: &[Step]| { let w = What::of(s); (w.0, w.1.map(|p| p.to_string_lossy().into_owned()), w.2) };
+        assert_eq!(of(&[moved("/a/x", "/a/y")]), ("u_rename", Some("/a/x".into()), 1));
+        assert_eq!(of(&[moved("/a/x", "/b/x"), moved("/a/y", "/b/y")]), ("u_move", None, 2));
+        // moved over another, which went to the trash
+        assert_eq!(of(&[gone(), moved("/a/x", "/b/x")]), ("u_move", Some("/a/x".into()), 1));
+        assert_eq!(of(&[gone()]), ("u_trash", Some("/b/x".into()), 1));
+        assert_eq!(of(&[Step::Made { path: p("/a") }, moved("/a/x", "/b/x")]).0, "u_other");
+        let old = glib::user_data_dir().join("Trash/files/x");
+        assert_eq!(of(&[Step::Moved { from: old, to: p("/a/x") }]), ("u_restore", Some("/a/x".into()), 1));
+    }
     #[test]
     fn clipboard_text() {
         let (cut, p) = parse("cut\nfile:///tmp/%D7%90.txt\nfile:///b%20c\n").unwrap();

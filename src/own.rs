@@ -279,6 +279,10 @@ pub fn rows(w: &Rc<Win>, at: &gtk::Widget, x: f64, y: f64, v: &[Entry], here: bo
         Row::Do { icon: o.icon.clone(), text: o.name.clone(), key: "", on: true, act: Rc::new(move || ask(&w, &o, p.clone(), here)) }
     }).collect();
     if r.len() > INLINE {
+        // here is the place to learn that they can be changed
+        let w = w.clone();
+        r.push(Row::Sep);
+        r.push(item("set", tr("ow_set"), "", move || crate::dialogs::settings(&w, "s_own")));
         let (at, more) = (at.clone(), RefCell::new(Some(std::mem::take(&mut r))));
         r.push(item("l/zap", format!("{}…", tr("s_own")), "", move || if let Some(m) = more.take() { menu(&at, x, y, m) }));
     }

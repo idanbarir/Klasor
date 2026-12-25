@@ -477,8 +477,8 @@
  "delete_perm": "Delete permanently",
  "undo": "Undo",
  "redo": "Redo",
- "undone": "Undone",
- "redone": "Done again",
+ "undone": "Undone: {n}",
+ "redone": "Done again: {n}",
  "move_to": "Move to…",
  "copy_to": "Copy to…",
  "move_title": "Move to which folder?",
@@ -815,5 +815,14 @@
  "left_part": "Copies that were not finished: {n}. They go to the trash",
  "left_do": "Put in order",
  "left_later": "Not now",
- "left_done": "All in order"
+ "left_done": "All in order",
+ "u_move": "moving {n}",
+ "u_rename": "renaming {n}",
+ "u_make": "making {n}",
+ "u_trash": "moving {n} to the trash",
+ "u_restore": "restoring {n}",
+ "u_mode": "permissions of {n}",
+ "u_tags": "tags of {n}",
+ "u_other": "changes to {n}",
+ "ow_set": "Change or add actions"
 }
