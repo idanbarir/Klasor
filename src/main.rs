@@ -36,6 +36,7 @@ mod system;
 mod tagging;
 mod tags;
 mod tab;
+mod tabrow;
 mod theme;
 mod thumbs;
 mod ui;

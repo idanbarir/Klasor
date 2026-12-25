@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 /// The widgets, rebuilt as a whole when the language or a setting changes.
 pub struct Ui {
-    tabs: gtk::Box,
+    tabs: crate::tabrow::TabRow,
     back: gtk::Button,
     fwd: gtk::Button,
     up: gtk::Button,
@@ -332,7 +332,13 @@ impl Win {
         // tabs share the top edge with the window buttons
         let strip = css(hbox(2), "strip");
         strip.append(&gtk::WindowControls::new(gtk::PackType::Start));
-        let tabs = hbox(3);
+        let w = Rc::downgrade(self);
+        let tabs = crate::tabrow::TabRow::new(move |i, to| {
+            let Some(w) = w.upgrade() else { return };
+            w.move_tab(i, to);
+            // the tab that was pulled comes to the front, as after a click
+            if w.on.get() == to { w.draw_tabs() } else { w.select_tab(to) }
+        });
         tabs.set_valign(gtk::Align::End);
         tabs.set_hexpand(false);
         let plus = css(button("plus", None, &format!("{} (Ctrl+T)", tr("new_tab")), me(|w| w.blank_tab())), "plus");
@@ -647,7 +653,11 @@ impl Win {
     }
     fn draw_tabs(self: &Rc<Self>) {
         let ui = self.ui();
-        clear(&ui.tabs);
+        // it is drawn when the pulled tab has its place
+        if ui.tabs.busy() {
+            return;
+        }
+        clear(ui.tabs.upcast_ref());
         self.keep_tabs_soon();
         for (i, t) in self.tabs.borrow().iter().enumerate() {
             let d = t.now().dir();
@@ -705,7 +715,6 @@ impl Win {
             });
             m.connect_leave(move |_| w1.set(w1.get() + 1));
             b.add_controller(m);
-            self.tab_drag(&b, i);
             let w = self.clone();
             on_click(&b, 2, move |_, _, _, _| w.close_tab(i));
             let w = self.clone();
@@ -743,62 +752,6 @@ impl Win {
             }
             glib::ControlFlow::Break
         });
-    }
-    /// Pulling a tab sideways gives it another place in the row.
-    fn tab_drag(self: &Rc<Self>, b: &gtk::Box, i: usize) {
-        let g = gtk::GestureDrag::new();
-        // before its button, and before the title bar that moves the window
-        g.set_propagation_phase(gtk::PropagationPhase::Capture);
-        let (w, to) = (Rc::downgrade(self), Rc::new(Cell::new(None::<usize>)));
-        let (w1, t) = (w.clone(), to.clone());
-        g.connect_drag_update(move |g, dx, _| {
-            let (Some(w), Some(b), Some((x, _))) = (w1.upgrade(), g.widget(), g.start_point()) else { return };
-            if w.tabs.borrow().len() < 2 || t.get().is_none() && dx.abs() < 10. {
-                return;
-            }
-            if t.get().is_none() {
-                g.set_state(gtk::EventSequenceState::Claimed);
-                b.add_css_class("held");
-                t.set(Some(i));
-            }
-            let row = w.ui().tabs.clone();
-            let Some(p) = b.compute_point(&row, &gtk::graphene::Point::new((x + dx) as f32, 0.)) else { return };
-            // it stands after every tab whose middle the pointer has passed
-            let mut rest = vec![];
-            let mut c = row.first_child();
-            while let Some(x) = c {
-                c = x.next_sibling();
-                if x != b {
-                    rest.push(x);
-                }
-            }
-            let passed = rest.iter().take_while(|x| x.compute_bounds(&row).is_some_and(|r| {
-                let mid = r.x() + r.width() / 2.;
-                if rtl() { p.x() < mid } else { p.x() > mid }
-            })).count();
-            if t.replace(Some(passed)) != Some(passed) {
-                row.reorder_child_after(&b, passed.checked_sub(1).map(|k| &rest[k]));
-            }
-            if let Some(s) = row.ancestor(gtk::ScrolledWindow::static_type()).and_downcast::<gtk::ScrolledWindow>() {
-                s.hadjustment().clamp_page(p.x() as f64 - 60., p.x() as f64 + 60.);
-            }
-        });
-        let (w1, t) = (w.clone(), to.clone());
-        g.connect_drag_end(move |_, _, _| {
-            if let (Some(w), Some(k)) = (w1.upgrade(), t.take()) {
-                // the row is drawn anew, with this tab in it
-                glib::idle_add_local_once(move || {
-                    w.move_tab(i, k);
-                    if w.on.get() == k { w.draw_tabs() } else { w.select_tab(k) }
-                });
-            }
-        });
-        g.connect_cancel(move |_, _| {
-            if let (Some(w), Some(_)) = (w.upgrade(), to.take()) {
-                glib::idle_add_local_once(move || w.draw_tabs());
-            }
-        });
-        b.add_controller(g);
     }
     /// Another place for a tab. The one in front stays in front.
     fn move_tab(&self, from: usize, to: usize) {

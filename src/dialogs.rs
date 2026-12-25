@@ -1368,9 +1368,9 @@ impl Set {
         self.body.append(&css(wrap_label(tr("ab_license")), "dim"));
         let r = css(hbox(8), "bt");
         r.set_margin_top(14);
-        for (t, path) in [("ab_site", ""), ("ab_news", "/releases"), ("ab_report", "/issues")] {
+        for (icon, t, path) in [("github", "ab_site", ""), ("", "ab_news", "/releases"), ("", "ab_report", "/issues")] {
             let w = self.window.clone();
-            r.append(&button("", Some(tr(t)), "", move || {
+            r.append(&button(icon, Some(tr(t)), "", move || {
                 gtk::UriLauncher::new(&format!("{}{path}", env!("CARGO_PKG_REPOSITORY"))).launch(Some(&w), gio::Cancellable::NONE, |_| ());
             }));
         }

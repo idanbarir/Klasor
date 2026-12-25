@@ -13,7 +13,7 @@ window.klasor.csd{border-radius:12px;}
 .tab{border-radius:9px 9px 0 0;color:@k_dim;padding:0 5px 0 4px;}
 .tab:hover{background:alpha(@k_bar,.5);}
 .tab.on{background:@k_bar;color:@k_ink;font-weight:600;}
-.tab.held{background:@k_sel;color:@k_ink;}
+.tab.held{background:@k_sel;color:@k_ink;box-shadow:0 0 6px alpha(black,.3);}
 .klasor .tab button{padding:8px 7px;}
 .klasor .tab button.x{padding:4px;min-height:0;border-radius:6px;}
 .klasor .tab button.x:hover,.klasor .plus:hover{background:@k_sel;}
@@ -154,8 +154,8 @@ window.klasor.csd{border-radius:12px;}
 /* with large text the list scrolls sideways before names vanish */
 .klasor .namecell{min-width:11em;}
 .klasor .lrow{min-width:17em;}
-.klasor .strip{background:@k_bg;}
-.klasor .strip .lrow{min-width:0;}
+.klasor .colstrip{background:@k_bg;}
+.klasor .colstrip .lrow{min-width:0;}
 .klasor listview.rows.beside>row:selected{background:@k_hov;}
 .colgrip{min-width:5px;border-right:1px solid @k_line;}
 .colgrip:dir(rtl){border-right:none;border-left:1px solid @k_line;}

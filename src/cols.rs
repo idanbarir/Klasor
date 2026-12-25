@@ -104,7 +104,7 @@ pub fn scroll_later(s: &gtk::ScrolledWindow, y: f64) {
 
 impl Strip {
     pub fn new(t: &Rc<Tab>, w: &Rc<Win>) -> Rc<Strip> {
-        let outer = css(gtk::ScrolledWindow::new(), "strip");
+        let outer = css(gtk::ScrolledWindow::new(), "colstrip");
         outer.set_policy(gtk::PolicyType::Automatic, gtk::PolicyType::Never);
         outer.set_vexpand(true);
         outer.set_hexpand(true);
