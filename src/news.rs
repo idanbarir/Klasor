@@ -38,21 +38,24 @@ fn read(answer: &str) -> Option<String> {
 }
 /// Asks for the latest version. Waits, so not for the thread of the window.
 fn ask(host: &str, port: u16, tls: bool, path: &str) -> Option<String> {
+    read(&answer(host, port, tls, path).ok()?)
+}
+fn answer(host: &str, port: u16, tls: bool, path: &str) -> Result<String, glib::Error> {
     let c = gio::SocketClient::new();
     c.set_tls(tls);
     c.set_timeout(15);
-    let s = c.connect_to_host(host, port, gio::Cancellable::NONE).ok()?;
+    let s = c.connect_to_host(host, port, gio::Cancellable::NONE)?;
     let q = format!("HEAD {path}/releases/latest HTTP/1.1\r\nHost: {host}\r\nUser-Agent: Klasor\r\nAccept: */*\r\nConnection: close\r\n\r\n");
-    s.output_stream().write_all(q.as_bytes(), gio::Cancellable::NONE).ok()?;
+    s.output_stream().write_all(q.as_bytes(), gio::Cancellable::NONE)?;
     let (i, mut all) = (s.input_stream(), vec![]);
     while all.len() < 64 * 1024 && !all.windows(4).any(|w| w == b"\r\n\r\n") {
-        let b = i.read_bytes(8192, gio::Cancellable::NONE).ok()?;
+        let b = i.read_bytes(8192, gio::Cancellable::NONE)?;
         if b.is_empty() {
             break;
         }
         all.extend_from_slice(&b);
     }
-    read(&String::from_utf8_lossy(&all))
+    Ok(String::from_utf8_lossy(&all).into_owned())
 }
 
 /// A newer version, if one was heard of.
@@ -168,6 +171,7 @@ mod tests {
     #[test]
     #[ignore]
     fn github_answers() {
-        assert!(ask(HOST, 443, true, "/primer/octicons").is_some());
+        let a = answer(HOST, 443, true, "/cli/cli");
+        assert!(a.as_ref().is_ok_and(|a| read(a).is_some()), "{a:?}");
     }
 }
