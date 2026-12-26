@@ -30,7 +30,7 @@ The short guide is in [`locales/guide`](../locales/guide), one text file for eac
 - `lang_name` is the name of the language in the language itself.
 - `rtl` is `yes` for languages written from right to left, and turns the whole window around.
 - `months`, `months_short` and `weekdays` are lists with a comma and a space between the words. The week starts on Monday.
-- Words after a number: if your language has a special form for two or for a few (3 to 10), add a line that ends in `_two` or `_few`, such as `"items_few"`. See `ar.json`.
+- Lines that end in `_two` or `_few`, such as `items_few`, are for languages with a special form for two or for a few (3 to 10), such as Arabic. If yours has none, leave them out.
 - Short is good. Many of the texts are on buttons and in menus.
 
 The Arabic texts were written with the help of AI and still need the eyes of people who speak the language. Corrections are very welcome.

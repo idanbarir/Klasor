@@ -104,7 +104,9 @@ pub fn count(one: &str, many: &str, n: usize) -> String {
         _ if (3..=10).contains(&(n % 100)) => "_few",
         _ => "",
     };
-    let t = find(CUR.get(), &format!("{many}{more}")).unwrap_or_else(|| tr(many));
+    // English has these too, but only so that translators are asked for them
+    let own = langs()[CUR.get()].text.get(&format!("{many}{more}"));
+    let t = own.map_or_else(|| tr(many), |s| s.as_str());
     t.replace("{n}", &crate::format::group(n))
 }
 /// The guide: headings, and what is said under each.
@@ -124,7 +126,9 @@ mod tests {
         let all = langs();
         let en = &all[0].text;
         for l in all {
-            for k in en.keys() {
+            // the others are translated by volunteers, bit by bit: what is
+            // missing is shown in English
+            for k in en.keys().filter(|k| l.code == "he" && !["_two", "_few"].iter().any(|s| k.ends_with(s))) {
                 assert!(l.text.contains_key(k), "{} has no {k}", l.code);
             }
             for (k, v) in &l.text {
@@ -135,7 +139,7 @@ mod tests {
                 assert!(k.ends_with("_two") || v.contains("{n}") == en[base].contains("{n}"), "{} {k}", l.code);
             }
             for (k, n) in [("months", 12), ("months_short", 12), ("weekdays", 7)] {
-                assert_eq!(l.text[k].split(", ").count(), n, "{} {k}", l.code);
+                assert!(l.text.get(k).is_none_or(|t| t.split(", ").count() == n), "{} {k}", l.code);
             }
             let c = chapters(l.guide);
             assert!(c.len() == chapters(all[0].guide).len() && c.iter().all(|c| !c.1.is_empty()), "{}", l.code);

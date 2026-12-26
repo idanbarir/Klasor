@@ -16,6 +16,48 @@
     <p xml:lang="he">מה שמוחלף או נמחק מחכה בסל האשפה, כמעט כל פעולה אפשר לבטל, ותיקיות המערכת מוגנות.</p>
     <p xml:lang="ar">ينتظر ما يُستبدل أو يُحذف في سلة المهملات، ويمكن التراجع عن كل شيء تقريبًا، ومجلدات النظام محمية.</p>
   </description>
+  <screenshots>
+    <screenshot type="default">
+      <caption>A folder and the sidebar</caption>
+      <caption xml:lang="he">תיקייה וסרגל הצד</caption>
+      <caption xml:lang="ar">مجلد والشريط الجانبي</caption>
+      <image type="source">https://raw.githubusercontent.com/idanbarir/Klasor/main/docs/pictures/en/main.png</image>
+      <image type="source" xml:lang="he">https://raw.githubusercontent.com/idanbarir/Klasor/main/docs/pictures/he/main.png</image>
+      <image type="source" xml:lang="ar">https://raw.githubusercontent.com/idanbarir/Klasor/main/docs/pictures/ar/main.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Two folders side by side</caption>
+      <caption xml:lang="he">שתי תיקיות זו לצד זו</caption>
+      <caption xml:lang="ar">مجلدان جنبًا إلى جنب</caption>
+      <image type="source">https://raw.githubusercontent.com/idanbarir/Klasor/main/docs/pictures/en/two.png</image>
+      <image type="source" xml:lang="he">https://raw.githubusercontent.com/idanbarir/Klasor/main/docs/pictures/he/two.png</image>
+      <image type="source" xml:lang="ar">https://raw.githubusercontent.com/idanbarir/Klasor/main/docs/pictures/ar/two.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>A folder of photos</caption>
+      <caption xml:lang="he">תיקיית תמונות</caption>
+      <caption xml:lang="ar">مجلد صور</caption>
+      <image type="source">https://raw.githubusercontent.com/idanbarir/Klasor/main/docs/pictures/en/photos.png</image>
+      <image type="source" xml:lang="he">https://raw.githubusercontent.com/idanbarir/Klasor/main/docs/pictures/he/photos.png</image>
+      <image type="source" xml:lang="ar">https://raw.githubusercontent.com/idanbarir/Klasor/main/docs/pictures/ar/photos.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>What takes up space</caption>
+      <caption xml:lang="he">מה תופס מקום</caption>
+      <caption xml:lang="ar">ما الذي يشغل المساحة</caption>
+      <image type="source">https://raw.githubusercontent.com/idanbarir/Klasor/main/docs/pictures/en/space.png</image>
+      <image type="source" xml:lang="he">https://raw.githubusercontent.com/idanbarir/Klasor/main/docs/pictures/he/space.png</image>
+      <image type="source" xml:lang="ar">https://raw.githubusercontent.com/idanbarir/Klasor/main/docs/pictures/ar/space.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Settings</caption>
+      <caption xml:lang="he">הגדרות</caption>
+      <caption xml:lang="ar">الإعدادات</caption>
+      <image type="source">https://raw.githubusercontent.com/idanbarir/Klasor/main/docs/pictures/en/settings.png</image>
+      <image type="source" xml:lang="he">https://raw.githubusercontent.com/idanbarir/Klasor/main/docs/pictures/he/settings.png</image>
+      <image type="source" xml:lang="ar">https://raw.githubusercontent.com/idanbarir/Klasor/main/docs/pictures/ar/settings.png</image>
+    </screenshot>
+  </screenshots>
   <launchable type="desktop-id">io.github.idanbarir.Klasor.desktop</launchable>
   <url type="homepage">https://github.com/idanbarir/Klasor</url>
   <url type="donation">https://github.com/sponsors/idanbarir</url>
