@@ -104,6 +104,9 @@ pub enum Fault {
     Changed,
     /// What a command of the user's own said when it failed.
     Command(String),
+    /// Something failed, and these files could not get their old name back.
+    /// This is where they are now.
+    Astray(Box<Fault>, Vec<PathBuf>),
 }
 impl From<io::Error> for Fault {
     fn from(e: io::Error) -> Self {
@@ -845,8 +848,7 @@ impl Ops {
         for v in dirs.into_values() {
             if let Err(e) = self.rename_dir(v, &mut steps, job) {
                 // the names go back to what they were
-                self.undo(&steps, &Job { stop: &AtomicBool::new(false), bytes: job.bytes });
-                return Err(e);
+                return Err((e.0, self.give_back(&steps, e.1)));
             }
         }
         Ok(steps)
@@ -1035,11 +1037,10 @@ impl Ops {
                     Ok(to)
                 }
                 Err(e) => {
-                    match gone {
-                        Some(s) => drop(self.undo(&[s], &Job { stop: &AtomicBool::new(false), bytes: &|_| {} })),
-                        None => drop(rename_new(&old, &t)),
-                    }
-                    Err(e.into())
+                    Err(match gone {
+                        Some(s) => self.give_back(&[s], e.into()),
+                        None => step_back(&old, &t, e.into()),
+                    })
                 }
             }
         };
@@ -1538,11 +1539,39 @@ impl Ops {
         }
         (done, bad)
     }
+    /// Undoes the first part of something that then failed with `e`. Names that
+    /// were taken in the meantime are not passed over in silence.
+    fn give_back(&self, steps: &[Step], e: Fault) -> Fault {
+        let (done, bad) = self.undo(steps, &Job { stop: &AtomicBool::new(false), bytes: &|_| {} });
+        let was = |p: &PathBuf| steps.iter().any(|s| matches!(s, Step::Moved { from, .. } | Step::Trashed { from, .. } if from == p));
+        let mut lost: Vec<PathBuf> = done.into_iter().filter_map(|s| match s {
+            Step::Moved { to, .. } | Step::Made { path: to } if !was(&to) => Some(to),
+            _ => None,
+        }).collect();
+        for (p, _) in bad {
+            lost.push(steps.iter().find_map(|s| match s { Step::Trashed { from, file } if *from == p => Some(file.clone()), _ => None }).unwrap_or(p));
+        }
+        lost.retain(|p| exists(p));
+        if lost.is_empty() { e } else { Fault::Astray(Box::new(e), lost) }
+    }
     fn back(&self, now: &Path, was: &Path, done: &mut Vec<Step>, job: &Job) -> Res<()> {
         let dir = was.parent().ok_or(Fault::Protected)?;
         self.allow_into(dir)?;
         fs::create_dir_all(dir)?;
         self.move_as(now, dir, file_name(was)?, done, job)
+    }
+}
+/// What had stepped aside as `old` is `t` again, after `e` went wrong. If
+/// another program took that name, it gets one beside it and `e` tells.
+fn step_back(old: &Path, t: &Path, e: Fault) -> Fault {
+    let is_dir = old.symlink_metadata().is_ok_and(|m| m.is_dir());
+    match (t.parent(), t.file_name()) {
+        (Some(d), Some(n)) => match placed(d, n, is_dir, |p| rename_new(old, p)) {
+            Ok(p) if p == t => e,
+            Ok(p) => Fault::Astray(Box::new(e), vec![p]),
+            Err(_) => Fault::Astray(Box::new(e), vec![old.into()]),
+        },
+        _ => e,
     }
 }
 /// Notes a move to another drive. If the original could not be removed (`gone`)
@@ -2188,6 +2217,29 @@ mod tests {
         let f = fs::read_dir(t.o.trash.join("files")).unwrap().next().unwrap().unwrap().path();
         t.o.restore(&f, &go()).unwrap();
         assert!(exists(&src));
+    }
+    #[test]
+    fn what_cannot_go_back_is_told() {
+        let t = T::new();
+        let e = || Fault::NoSpace;
+        // a became x, and then something else took the name
+        let steps = [Step::Moved { from: t.p("a"), to: t.put("x", "mine") }];
+        t.put("a", "other");
+        let Fault::Astray(why, v) = t.o.give_back(&steps, e()) else { panic!() };
+        assert!(matches!(*why, Fault::NoSpace));
+        assert_eq!(v, [t.p("a (2)")]);
+        assert_eq!((fs::read_to_string(t.p("a")).unwrap(), fs::read_to_string(&v[0]).unwrap()), ("other".into(), "mine".into()));
+        // its folder is gone, and a file has that name
+        let steps = [Step::Moved { from: t.p("a/b"), to: t.put("y", "mine") }];
+        assert!(matches!(t.o.give_back(&steps, e()), Fault::Astray(_, v) if v == [t.p("y")]));
+        // all in order: nothing to tell
+        let steps = [Step::Moved { from: t.p("z"), to: t.p("y") }];
+        assert!(matches!(t.o.give_back(&steps, e()), Fault::NoSpace));
+        // the one that a "replace for good" had put aside
+        let old = t.put(".klasor-old-1-1.z", "old");
+        assert!(matches!(step_back(&old, &t.p("z"), e()), Fault::Astray(_, v) if v == [t.p("z (2)")]));
+        assert!(matches!(step_back(&t.p("z (2)"), &t.p("q"), e()), Fault::NoSpace));
+        assert_eq!(fs::read_to_string(t.p("q")).unwrap(), "old");
     }
     #[test]
     fn undo_of_a_copy_keeps_later_work() {

@@ -136,6 +136,12 @@ fn spot(w: &Rc<Win>, s: server::Spot, hue: Option<String>, here: &Path) -> gtk::
             v.push(Row::Sep);
             v.push(item("l/eject", tr(if m.icon == "net" { "ej_server_do" } else { "ej_do" }), "", on(|w, s| server::eject(w, s.mount.as_ref().unwrap(), &s.name))));
         }
+        let dev = if s.icon == "net" || w.pick.is_some() { None } else { crate::drive::device(s.path.as_deref(), s.volume.as_ref()) };
+        if let Some(dev) = dev {
+            v.push(Row::Sep);
+            let (w, n) = (w.clone(), s.name.clone());
+            v.push(item("l/eraser", tr("fm_do"), "", move || crate::drive::ask(&w, dev.clone(), n.clone())));
+        }
         menu(&g.widget().unwrap(), x, y, v);
     });
     r

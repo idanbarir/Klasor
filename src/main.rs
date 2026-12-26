@@ -7,6 +7,7 @@ mod config;
 mod desktop;
 mod dialogs;
 mod diff;
+mod drive;
 mod facts;
 mod files;
 mod find;

@@ -56,6 +56,11 @@ Lock with a password makes an encrypted ZIP, for sending files. A vault is a fol
 
 To make a vault, right-click an empty place in a folder and choose New vault. It opens like any folder, and locks itself when it is not used for a while. A hint that reminds only you of the password is worth adding.
 
+# Drives and formatting
+Right-click a USB drive in the sidebar to remove it safely, or to format it. Formatting erases the whole drive, not one folder, and cannot be undone, so its name has to be typed first.
+
+exFAT suits any computer, FAT32 older devices such as televisions and cars, and ext4 only Linux. Drives inside the computer, and drives that the system uses, are not formatted here.
+
 # Servers and cloud folders
 Connect to a server, at the bottom of the sidebar, opens shared folders and storage devices on the network, WebDAV, SFTP and FTP.
 
@@ -69,4 +74,4 @@ Settings, Your own actions adds commands to the right-click menu. Ready-made one
 In a command, {file} stands for the marked file and {new.jpg} for a new file beside it, with a name that is free. For example, convert {file} {new.jpg} saves a picture as JPG. Every action can have an icon, and be shown only for certain kinds of files.
 
 # Klasor for the whole system
-Settings, Other apps can make Klasor open the folders of other programs, and choose files in it when they open and save. Switching it off puts everything back.
+Settings, External apps can make Klasor open the folders of other programs, and choose files in it when they open and save. Switching it off puts everything back.

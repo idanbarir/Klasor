@@ -44,9 +44,13 @@
 
 ZIP, 7Z, RAR, TAR (gz, xz, zst, bz2), CAB and ISO files are extracted into a new folder on double-click, or can be looked into like folders, read-only (right-click, *Look inside*; Settings has a switch for what double-click does). Files in them open in their usual app, and can be extracted one by one or all together. New archives: ZIP (with an optional AES-256 password), 7Z, TAR.GZ, TAR.XZ and TAR.ZST. Nothing in an archive is ever written outside the folder it is extracted to. Needs `libarchive` (and `libarchive-dev` for building).
 
+## Formatting a drive
+
+Right-click a USB drive or a memory card in the sidebar, *Format…*: exFAT, FAT32 or ext4, with a name of your choice. The whole drive is erased, with all its parts, and this cannot be undone; the drive's name has to be typed first. Only drives that can be unplugged and that the system does not use are offered. The work is done by UDisks (`udisks2`); exFAT needs `exfatprogs`, FAT32 needs `dosfstools`.
+
 ## In place of the system's file manager
 
-Settings, *Other apps*, has three switches, all off at first:
+Settings, *External apps*, has three switches, all off at first:
 
 - **Folders open in Klasor**: folders opened by other apps, and "Show in folder" (`org.freedesktop.FileManager1`).
 - **Choose files in Klasor when opening and saving**: Klasor becomes the file window of xdg-desktop-portal. It runs as a separate process; if it ever stops answering it ends itself, and the app sees a cancelled question.

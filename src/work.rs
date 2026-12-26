@@ -138,6 +138,7 @@ pub fn why(f: &Fault) -> String {
         Fault::Unlike => "f_unlike",
         Fault::Changed => "f_changed",
         Fault::Huge => "f_huge",
+        Fault::Astray(e, v) => return format!("{}\n{}", why(e), trn("f_astray", v.iter().map(|p| system::shown(p)).collect::<Vec<_>>().join("\n"))),
         Fault::Command(m) => return format!("\n{}", format::isolate(m)),
         Fault::Io(e) => match e.kind() {
             PermissionDenied => "f_denied",

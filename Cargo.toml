@@ -1,6 +1,6 @@
 [package]
 name = "klasor"
-version = "0.20.0"
+version = "0.21.0"
 edition = "2021"
 license = "MIT"
 description = "A clear, fast and familiar file manager for Linux"
@@ -46,7 +46,7 @@ name = "klasor"
 section = "utils"
 priority = "optional"
 depends = "$auto, poppler-utils, glib-networking, ca-certificates"
-recommends = "gocryptfs, gvfs-backends, gvfs-fuse, libgtk-4-media-gstreamer, gstreamer1.0-plugins-good, gstreamer1.0-libav"
+recommends = "gocryptfs, udisks2, exfatprogs, dosfstools, gvfs-backends, gvfs-fuse, libgtk-4-media-gstreamer, gstreamer1.0-plugins-good, gstreamer1.0-libav"
 extended-description = """\
 Klasor is a file manager with tabs, a sidebar you arrange yourself, clear file \
 icons and undo for everything. It never overwrites a file and protects system \
