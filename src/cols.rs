@@ -117,7 +117,7 @@ impl Strip {
             let a = a.clone();
             glib::idle_add_local_once(move || a.set_value(if rtl() { 0. } else { a.upper() - a.page_size() }));
         });
-        let s = Rc::new_cyclic(|me: &Weak<Strip>| Strip {
+        Rc::new_cyclic(|me: &Weak<Strip>| Strip {
             grip: grip(me, &row),
             outer,
             row,
@@ -129,8 +129,7 @@ impl Strip {
             turn: Cell::new(0),
             tab: Rc::downgrade(t),
             win: Rc::downgrade(w),
-        });
-        s
+        })
     }
     pub fn take_in(&self, list: &gtk::Overlay) {
         self.slot.append(list);

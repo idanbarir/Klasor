@@ -436,7 +436,7 @@ pub fn plain(p: &Path, most: u64) -> Option<(String, bool)> {
     Some((decode(b, more)?, more))
 }
 fn decode(b: Vec<u8>, cut: bool) -> Option<String> {
-    let wide = |f: fn([u8; 2]) -> u16| String::from_utf16_lossy(&b[2..].chunks_exact(2).map(|c| f([c[0], c[1]])).collect::<Vec<_>>());
+    let wide = |f: fn([u8; 2]) -> u16| String::from_utf16_lossy(&b[2..].as_chunks().0.iter().map(|c| f(*c)).collect::<Vec<_>>());
     match b.get(..2) {
         Some([0xff, 0xfe]) => return Some(wide(u16::from_le_bytes)),
         Some([0xfe, 0xff]) => return Some(wide(u16::from_be_bytes)),
@@ -467,10 +467,10 @@ fn decode(b: Vec<u8>, cut: bool) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use std::io::Write;
-    fn zipped(parts: &[(&str, &str)]) -> tempfile::NamedTempFile {
+    pub fn zipped(parts: &[(&str, &str)]) -> tempfile::NamedTempFile {
         let f = tempfile::NamedTempFile::new().unwrap();
         let mut z = zip::ZipWriter::new(f.reopen().unwrap());
         for (n, b) in parts {

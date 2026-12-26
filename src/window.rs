@@ -854,7 +854,7 @@ impl Win {
             r.push(item("plus", tr("open_tab"), "", on(|w, p| w.new_tab(p.into(), true))));
             r.push(item("split", tr("open_side"), "", on(|w, p| w.open_side(p))));
             r.push(item_if(real, "term", tr("terminal"), "", on(|w, p| w.terminal(p))));
-            r.push(item_if(real, "space", tr("space"), "", on(|w, p| crate::space::open(w, p))));
+            r.push(item_if(real, "space", tr("space"), "", on(crate::space::open)));
         }
         r.push(Row::Sep);
         r.push(item("link", tr("copy_path"), "", on(|w, p| w.copy_path(p))));
@@ -890,10 +890,10 @@ impl Win {
             let w = w.clone();
             // canonical form, so that ".." and doubled slashes do not linger
             match p.canonicalize() {
-                Ok(p) if p.is_dir() => glib::idle_add_local_once(move || { w.go(&p); w.tab().focus() }),
-                Ok(p) if p.is_file() => glib::idle_add_local_once(move || w.go_to_file(&p)),
-                _ => return w.toast(tr("no_path")),
-            };
+                Ok(p) if p.is_dir() => _ = glib::idle_add_local_once(move || { w.go(&p); w.tab().focus() }),
+                Ok(p) if p.is_file() => _ = glib::idle_add_local_once(move || w.go_to_file(&p)),
+                _ => w.toast(tr("no_path")),
+            }
         });
         let done = {
             let w = Rc::downgrade(self);
@@ -1733,7 +1733,7 @@ impl Win {
     pub fn launch(self: &Rc<Self>, e: &Entry) {
         match system::default_app(e) {
             Some(a) => {
-                if !system::launch(&a, &[e.path.clone()], &WidgetExt::display(&self.window)) {
+                if !system::launch(&a, std::slice::from_ref(&e.path), &WidgetExt::display(&self.window)) {
                     self.toast(&trn("open_failed", format::isolate(&e.name)));
                 }
             }

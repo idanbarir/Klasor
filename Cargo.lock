@@ -749,7 +749,7 @@ dependencies = [
 
 [[package]]
 name = "klasor"
-version = "0.19.2"
+version = "0.19.3"
 dependencies = [
  "async-channel",
  "gdk4-wayland",

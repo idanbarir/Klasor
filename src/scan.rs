@@ -103,7 +103,7 @@ impl Scan<'_> {
             n.files += 1;
             files.push(Node { name: e.file_name().into(), size, files: 1, what: What::File, kids: vec![] });
         }
-        files.sort_by(|a, b| b.size.cmp(&a.size));
+        files.sort_by_key(|a| std::cmp::Reverse(a.size));
         if files.len() > NAMED + 1 {
             let r = files.split_off(NAMED);
             files.push(Node { name: OsString::new().into(), size: r.iter().map(|f| f.size).sum(), files: r.len() as u64, what: What::Rest, kids: vec![] });

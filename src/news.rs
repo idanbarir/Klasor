@@ -100,8 +100,7 @@ pub fn start() {
         });
     };
     // the first folder comes before this
-    let l = look.clone();
-    glib::timeout_add_local_once(Duration::from_secs(8), l);
+    glib::timeout_add_local_once(Duration::from_secs(8), look);
     glib::timeout_add_local(Duration::from_secs(60 * 60), move || {
         look();
         glib::ControlFlow::Continue

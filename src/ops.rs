@@ -787,7 +787,7 @@ impl Ops {
         Ok(Step::Made { path: placed(dir, &self.fitting(dir, OsStr::new(name)), false, put)? })
     }
     /// A fresh file with what the template holds: written now, and writable.
-    pub fn from_template(&self, from: &Path, dir: &Path, job: &Job) -> Res<Step> {
+    pub fn fill_template(&self, from: &Path, dir: &Path, job: &Job) -> Res<Step> {
         // a template may be a link; the new file is not
         let real = from.canonicalize()?;
         if !real.is_file() {
@@ -1770,13 +1770,13 @@ mod tests {
         assert_eq!(name(&t.o.new_file(&d, "a.txt", b"y").unwrap()), "a (2).txt");
         assert_eq!(fs::read(d.join("a.txt")).unwrap(), b"x");
         for (from, to) in [("דוח.txt", "דוח.txt"), ("דוח.txt", "דוח (2).txt"), ("קישור.txt", "קישור.txt")] {
-            let s = t.o.from_template(&t.p("tpl").join(from), &d, &go()).unwrap();
+            let s = t.o.fill_template(&t.p("tpl").join(from), &d, &go()).unwrap();
             assert_eq!(name(&s), to);
             let m = at(&s).symlink_metadata().unwrap();
             assert!(m.is_file() && m.mode() & 0o200 != 0 && m.mtime() > 1_000_000_000);
             assert_eq!(fs::read_to_string(at(&s)).unwrap(), "תבנית");
         }
-        assert!(t.o.from_template(&t.p("tpl"), &d, &go()).is_err());
+        assert!(t.o.fill_template(&t.p("tpl"), &d, &go()).is_err());
         assert!(matches!(t.o.new_file(Path::new("/etc"), "x", b""), Err(Fault::Protected)));
         assert!(t.o.new_file(Path::new(crate::system::RECENT), "x", b"").is_err());
         assert_eq!(fs::read_dir(&d).unwrap().count(), 5);

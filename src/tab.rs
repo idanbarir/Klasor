@@ -311,7 +311,7 @@ impl Tab {
         let d = self.dir();
         self.name.set_text(&crate::system::title(&d));
         self.path.set_text(&d.parent().filter(|_| !system::is_list(&d)).map_or(String::new(), system::shown));
-        self.head.set_tooltip_text(Some(&*d.to_string_lossy()).filter(|_| !system::is_list(&d)));
+        self.head.set_tooltip_text((!system::is_list(&d)).then_some(&*d.to_string_lossy()));
         if on { self.pane.add_css_class("on") } else { self.pane.remove_css_class("on") }
     }
     pub fn len(&self) -> u32 {
@@ -391,7 +391,7 @@ impl Tab {
                         Loaded::Broken => (vec![], State::Broken),
                     };
                     tab.all.replace(v);
-                    tab.have.replace(Some(d.clone()).filter(|_| !listed));
+                    tab.have.replace((!listed).then_some(d.clone()));
                     tab.state.set(s);
                     tab.show(&win);
                     if let Some(p) = &select {
@@ -743,7 +743,7 @@ impl Tab {
         t.1 = now;
         let n = self.store.n_items();
         // the same letter again steps through the matches
-        let rep = t.0.chars().all(|x| Some(x) == t.0.chars().next()) && t.0.chars().count() > 1;
+        let rep = t.0.chars().all(|x| t.0.starts_with(x)) && t.0.chars().count() > 1;
         // names with vowel points or accents are found without typing them
         let find = |q: &str, from: u32| {
             let plain = crate::find::fold(q);

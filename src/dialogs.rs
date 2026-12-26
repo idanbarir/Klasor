@@ -849,7 +849,7 @@ pub fn open_with(w: &Rc<Win>, e: &Entry) {
         if always.is_active() {
             let _ = a.set_as_default_for_type(&ty);
         }
-        if !system::launch(a, &[p.clone()], &WidgetExt::display(&win.window)) {
+        if !system::launch(a, std::slice::from_ref(&p), &WidgetExt::display(&win.window)) {
             win.toast(&trn("open_failed", format::isolate(&a.display_name())));
         }
     });

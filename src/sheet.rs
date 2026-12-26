@@ -612,17 +612,7 @@ fn number(s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
-    fn zipped(parts: &[(&str, &str)]) -> tempfile::NamedTempFile {
-        let f = tempfile::NamedTempFile::new().unwrap();
-        let mut z = zip::ZipWriter::new(f.reopen().unwrap());
-        for (n, b) in parts {
-            z.start_file(*n, zip::write::SimpleFileOptions::default()).unwrap();
-            z.write_all(b.as_bytes()).unwrap();
-        }
-        z.finish().unwrap();
-        f
-    }
+    use crate::doc::tests::zipped;
     fn texts(s: &Sheet) -> Vec<(usize, Vec<&str>)> {
         s.rows.iter().map(|r| (r.0, r.1.iter().map(|c| c.text.as_str()).collect())).collect()
     }

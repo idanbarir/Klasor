@@ -72,7 +72,7 @@ fn names(a: &Path, b: &Path) -> [String; 2] {
     if up(a) != up(b) {
         return [format!("{x} ({})", up(a)), format!("{y} ({})", up(b))];
     }
-    [a, b].map(|p| crate::system::shown(p))
+    [a, b].map(crate::system::shown)
 }
 
 pub fn open(w: &Rc<Win>, a: &Path, b: &Path) {

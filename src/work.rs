@@ -436,7 +436,7 @@ pub fn copy_out(w: &Rc<Win>, p: Vec<PathBuf>) {
     take_out(w, parts(&p), To::Cache, None, Rc::new(|w, new| put(w, new, false)));
 }
 pub fn open_packed(w: &Rc<Win>, e: &crate::files::Entry) {
-    take_out(w, parts(&[e.path.clone()]), To::Cache, None, Rc::new(|w, new| {
+    take_out(w, parts(std::slice::from_ref(&e.path)), To::Cache, None, Rc::new(|w, new| {
         let e = crate::files::Entry::new(new[0].clone());
         // an archive within the archive opens the same way
         if pack::is_archive(&e.name) { w.go(&e.path) } else { w.launch(&e) }
@@ -713,7 +713,10 @@ pub fn transfer(w: &Rc<Win>, src: Vec<PathBuf>, dir: PathBuf, copy: bool) {
     let o = Ops::user();
     if o.is_trash(&dir) {
         // dropping on the trash means deleting
-        return if copy { () } else { trash(w, src) };
+        if !copy {
+            trash(w, src);
+        }
+        return;
     }
     let src: Vec<_> = src.into_iter().filter(|p| copy || p.parent() != Some(&dir)).collect();
     if src.is_empty() {
@@ -1033,7 +1036,7 @@ fn templates_in(dir: &Path) -> Vec<PathBuf> {
 fn from_template(w: &Rc<Win>, p: PathBuf) {
     let (dir, p2) = (w.dir(), p.clone());
     let to = dir.clone();
-    run(w, trn("work_copy", say(&[p.clone()])), move |stop| ops::weigh(&p2, stop), move |o, j, _| match o.from_template(&p, &to, j) {
+    run(w, trn("work_copy", say(&[p.clone()])), move |stop| ops::weigh(&p2, stop), move |o, j, _| match o.fill_template(&p, &to, j) {
         Ok(s) => Report { steps: vec![s], ..Report::default() },
         Err(e) => Report { bad: vec![(p, e)], ..Report::default() },
     }, move |w, r| {

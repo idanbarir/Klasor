@@ -8,7 +8,7 @@
 
 Moving to Linux, or from one desktop to another, should not mean learning to manage files all over again. In Klasor things are where you expect them, are called what you expect, and do what you expect. There is much more to it, and it stays out of the way until you want it.
 
-> **Young software.** Klasor is built to be careful, but keep a backup of what matters, as you should with any file manager.
+> **This is the first public version.** Klasor is built to be careful, but keep a backup of what matters, as you should with any file manager. If something does not work as you expect, please [report it](https://github.com/idanbarir/Klasor/issues).
 
 ## What it is about
 
@@ -70,6 +70,10 @@ You do not need to know programming. [How to translate Klasor](docs/translating.
 ## Support
 
 Klasor is free, and stays free. If it is useful to you, you can support its development through [GitHub Sponsors](https://github.com/sponsors/idanbarir), or in Bitcoin over Lightning: `quickproof974@walletofsatoshi.com` ([QR code](data/lightning.svg)).
+
+## How it is made
+
+Klasor is planned, tried out and decided on by one person, Idan Barir. The code, the tests and most of the texts were written with AI (Claude), and the code was then reviewed with other AI tools. The tests run on every change.
 
 ## License
 

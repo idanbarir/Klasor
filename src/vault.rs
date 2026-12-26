@@ -175,7 +175,7 @@ fn call(args: &[&OsStr], lines: &[&str]) -> Result<(), Fail> {
     match o.status.code() {
         Some(0) => Ok(()),
         Some(12) => Err(Fail::Password),
-        _ => Err(Fail::Says(String::from_utf8_lossy(&o.stderr).lines().filter(|l| !l.trim().is_empty() && !l.contains("syslog")).last().unwrap_or("gocryptfs").trim().into())),
+        _ => Err(Fail::Says(String::from_utf8_lossy(&o.stderr).lines().rfind(|l| !l.trim().is_empty() && !l.contains("syslog")).unwrap_or("gocryptfs").trim().into())),
     }
 }
 fn begin(src: &Path, pw: &str, idle: &str) -> Result<PathBuf, Fail> {
