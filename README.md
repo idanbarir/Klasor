@@ -36,7 +36,7 @@ Moving to Linux, or from one desktop to another, should not mean learning to man
 - Servers: SMB, WebDAV, SFTP and FTP
 - English, Hebrew and Arabic, with full support for right-to-left languages
 
-[The full list, with all the shortcuts](docs/features.md)
+Every feature and shortcut is described in [the full list](docs/features.md).
 
 ## How it treats your files
 
