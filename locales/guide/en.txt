@@ -37,24 +37,36 @@ Mark several files and press F2. Replace text, add text, or give new names with 
 # Comparing two folders
 Open two sides with F3 and press Shift+F3. You see what is missing and what is newer on each side, and can copy it over. An older file never replaces a newer one.
 
+The marks beside the files choose what will be copied. Files that differ, while the dates do not tell which is newer, are left for you to decide.
+
 # What takes up space
 Right-click a folder and choose What takes up space. Every rectangle is a file or a folder, by its size. Click one to go inside.
 
+What you delete there goes to the trash, so the space is freed only when the trash is emptied.
+
 # Tags
 Press Ctrl+G to tag the marked files. Press a tag in the sidebar to see everything that has it, or type its name after a # in the search. Settings, Tags has names, colors and icons.
+
+Files can also be dragged onto a tag. A tag stays on a file that is moved or renamed, and taking it off changes nothing in the file itself.
 
 # Archives, passwords and vaults
 A double click extracts an archive into a new folder. Look inside, in the right-click menu, shows it without extracting. Compress makes a new one.
 
 Lock with a password makes an encrypted ZIP, for sending files. A vault is a folder that is always encrypted on the disk and opens with a password. A forgotten password cannot be recovered.
 
+To make a vault, right-click an empty place in a folder and choose New vault. It opens like any folder, and locks itself when it is not used for a while. A hint that reminds only you of the password is worth adding.
+
 # Servers and cloud folders
 Connect to a server, at the bottom of the sidebar, opens shared folders and storage devices on the network, WebDAV, SFTP and FTP.
 
 A cloud service that keeps a folder on this computer works like any other folder. Drag it into the sidebar and give it the icon of the service.
 
+For a storage device at home, its name or address is usually enough, and its shared folders are listed next. A server that is kept in the sidebar connects with one click.
+
 # Actions of your own
 Settings, Your own actions adds commands to the right-click menu. Ready-made ones convert pictures, save documents as PDF and join PDF files.
+
+In a command, {file} stands for the marked file and {new.jpg} for a new file beside it, with a name that is free. For example, convert {file} {new.jpg} saves a picture as JPG. Every action can have an icon, and be shown only for certain kinds of files.
 
 # Klasor for the whole system
 Settings, Other apps can make Klasor open the folders of other programs, and choose files in it when they open and save. Switching it off puts everything back.

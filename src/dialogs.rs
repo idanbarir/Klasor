@@ -1102,6 +1102,8 @@ fn access(w: &Rc<Win>, p: std::path::PathBuf, mode: u32, is_dir: bool) {
     d.window.present();
 }
 
+const TRANSLATE: &str = "/blob/main/docs/translating.md";
+const SPONSOR: &str = "https://github.com/sponsors/idanbarir";
 const SECTIONS: &[&str] = &["s_look", "s_files", "s_mouse", "s_menu", "s_own", "s_tags", "s_side", "s_apps", "s_guide", "s_keys", "s_about"];
 /// Actions of the right-click menu that can be switched off.
 pub const MENU: &[&str] = &["look", "run", "open_with", "open_tab", "open_side", "space", "terminal", "move_to", "copy_to", "extract", "compress", "lock_up", "vl_new", "tag", "pin", "copy_path", "delete_perm", "properties"];
@@ -1316,7 +1318,7 @@ impl Set {
         self.seg("s_lang", c.lang.clone(), &langs, |c, v| c.lang = v.into());
         let r = css(hbox(8), "bt");
         r.set_margin_top(6);
-        r.append(&self.web("l/languages", "s_translate", "/blob/main/docs/translating.md"));
+        r.append(&self.web("github", "s_translate", TRANSLATE));
         self.body.append(&r);
         self.seg("s_mode", c.mode.clone(), &[("auto", tr("s_auto")), ("light", tr("s_light")), ("dark", tr("s_dark"))], |c, v| c.mode = v.into());
         self.heading(tr("s_palette"));
@@ -1413,6 +1415,14 @@ impl Set {
             r.append(&self.web(icon, t, path));
         }
         self.body.append(&r);
+        let l = css(wrap_label(tr("ab_support_note")), "dim");
+        l.set_margin_top(14);
+        self.body.append(&l);
+        let r = css(hbox(8), "bt");
+        r.set_margin_top(6);
+        r.append(&self.web("heart", "ab_support", SPONSOR));
+        r.append(&self.web("github", "s_translate", TRANSLATE));
+        self.body.append(&r);
         let on = config::get(|c| c.news);
         let gap = vbox(0);
         gap.set_margin_top(14);
@@ -1443,11 +1453,12 @@ impl Set {
         r.append(&said);
         self.body.append(&r);
     }
-    /// A button to a page of Klasor's on GitHub.
+    /// A button to a page of Klasor's on GitHub, or to a whole address.
     fn web(&self, icon: &str, t: &str, path: &'static str) -> gtk::Button {
         let w = self.window.clone();
         button(icon, Some(tr(t)), "", move || {
-            gtk::UriLauncher::new(&format!("{}{path}", env!("CARGO_PKG_REPOSITORY"))).launch(Some(&w), gio::Cancellable::NONE, |_| ());
+            let to = if path.starts_with("https:") { path.into() } else { format!("{}{path}", env!("CARGO_PKG_REPOSITORY")) };
+            gtk::UriLauncher::new(&to).launch(Some(&w), gio::Cancellable::NONE, |_| ());
         })
     }
     /// A short chapter on every part of Klasor, and the tour.

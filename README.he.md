@@ -48,6 +48,10 @@
 
 נדרשת מערכת עם GTK 4.14 ומעלה: Ubuntu 24.04,‏ Zorin OS 18,‏ Linux Mint 22,‏ Debian 13 או חדשה יותר. מורידים את קובץ ה־deb מ[עמוד הגרסאות](https://github.com/idanbarir/Klasor/releases) ופותחים אותו.
 
+## תמיכה בפיתוח
+
+Klasor חינמי, וכך יישאר. אם הוא מועיל לך, אפשר לתמוך בפיתוח דרך [GitHub Sponsors](https://github.com/sponsors/idanbarir).
+
 ## רישיון
 
 MIT

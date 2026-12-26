@@ -67,6 +67,10 @@ cargo run --release
 
 You do not need to know programming. [How to translate Klasor](docs/translating.md) explains how to add a language or correct one, and try it at once.
 
+## Support
+
+Klasor is free, and stays free. If it is useful to you, you can support its development through [GitHub Sponsors](https://github.com/sponsors/idanbarir).
+
 ## License
 
 MIT. The symbols offered for folders come from [Lucide](https://lucide.dev) (ISC and MIT licenses, see `data/symbols/LICENSE`).

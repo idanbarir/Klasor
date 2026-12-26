@@ -843,5 +843,7 @@
  "to_view": "Icons, list, details or columns. Every folder remembers how you left it.",
  "to_split": "Two folders side by side, for copying, moving and comparing.",
  "to_undo": "Almost everything can be undone, and here you see what will be taken back. Deleted files wait in the trash.",
- "to_settings": "Colors, text size, the right-click menu and more. The guide and all the shortcuts are here too, or press F1. A right-click on a file shows what else can be done with it."
+ "to_settings": "Colors, text size, the right-click menu and more. The guide and all the shortcuts are here too, or press F1. A right-click on a file shows what else can be done with it.",
+ "ab_support": "Support Klasor",
+ "ab_support_note": "Klasor is free. If it is useful to you, you can support its development."
 }

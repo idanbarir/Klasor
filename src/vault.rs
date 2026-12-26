@@ -193,11 +193,14 @@ fn ready(w: &Rc<Win>) -> bool {
         return true;
     }
     let d = Dialog::ask(&w.window, tr("vl_missing"), tr("vl_missing_note"));
-    let cmd = "sudo apt install gocryptfs";
+    // each family of systems has its own way to install
+    let ways = [("apt", "sudo apt install gocryptfs"), ("pacman", "sudo pacman -S gocryptfs"), ("dnf", "sudo dnf install gocryptfs"), ("zypper", "sudo zypper install gocryptfs")];
+    let way = ways.iter().find(|w| glib::find_program_in_path(w.0).is_some());
+    let cmd = way.unwrap_or(&ways[0]).1;
     let l = css(label(&format::ltr(cmd)), "field");
     l.set_selectable(true);
     d.body.append(&l);
-    if glib::find_program_in_path("apt").is_some() && !system::terminals().is_empty() {
+    if way.is_some() && !system::terminals().is_empty() {
         let w = w.clone();
         d.go(tr("vl_install"), move || {
             let text = format!("{cmd}; echo; read -r _");
