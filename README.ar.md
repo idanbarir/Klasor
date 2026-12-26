@@ -52,7 +52,7 @@
 
 ## دعم التطوير
 
-‏Klasor مجاني وسيبقى كذلك. إذا أفادك فيمكنك دعم تطويره عبر [GitHub Sponsors](https://github.com/sponsors/idanbarir)، أو بالبيتكوين عبر Lightning على العنوان `quickproof974@walletofsatoshi.com` ([رمز QR](data/lightning.svg)).
+‏Klasor تطبيق مجاني وسيبقى كذلك. إذا أفادك فيمكنك دعم تطويره عبر [GitHub Sponsors](https://github.com/sponsors/idanbarir)، أو بالبيتكوين عبر Lightning على العنوان `quickproof974@walletofsatoshi.com` ([رمز QR](data/lightning.svg)).
 
 ## كيف يُصنع
 
