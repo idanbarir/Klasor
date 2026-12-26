@@ -2,13 +2,13 @@
 
 **A file manager for Linux that feels familiar from the first minute, and is careful with your files.**
 
-[Download](https://github.com/idanbarir/Klasor/releases) · [Everything it does](docs/features.md) · [Hebrew](README.he.md)
+[Download](https://github.com/idanbarir/Klasor/releases) · [Everything it does](docs/features.md) · [Hebrew](README.he.md) · [Arabic](README.ar.md)
 
 ![The main window: lists of folders with their own colors and icons, tabs that carry them, and a preview at the side](docs/pictures/en/main.png)
 
 Moving to Linux, or from one desktop to another, should not mean learning to manage files all over again. In Klasor things are where you expect them, are called what you expect, and do what you expect. There is much more to it, and it stays out of the way until you want it.
 
-> **This is the first public version.** Klasor is built to be careful, but keep a backup of what matters, as you should with any file manager. If something does not work as you expect, please [report it](https://github.com/idanbarir/Klasor/issues).
+> **This is a beta, the first public version.** Klasor is built to be careful, but keep a backup of what matters, as you should with any file manager. If something does not work as you expect, please [report it](https://github.com/idanbarir/Klasor/issues).
 
 ## What it is about
 
@@ -73,7 +73,7 @@ Klasor is free, and stays free. If it is useful to you, you can support its deve
 
 ## How it is made
 
-Klasor is planned, tried out and decided on by one person, Idan Barir. The code, the tests and most of the texts were written with AI (Claude), and the code was then reviewed with other AI tools. The tests run on every change.
+Klasor is planned, designed and tested by one person, Idan Barir. The code, the tests and some of the texts were written with AI (Claude), and the code was then also reviewed with other AI tools. Tests run on every change and update.
 
 ## License
 

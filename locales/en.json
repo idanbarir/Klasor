@@ -848,5 +848,6 @@
  "ab_support_note": "Klasor is free. If it is useful to you, you can support its development.",
  "ab_bitcoin": "Donate in Bitcoin",
  "ab_bitcoin_note": "Scan with a Bitcoin wallet that supports Lightning, or copy the address into it.",
- "ab_bitcoin_copy": "Copy address"
+ "ab_bitcoin_copy": "Copy address",
+ "beta": "beta"
 }

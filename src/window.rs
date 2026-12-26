@@ -525,7 +525,7 @@ impl Win {
         stat.append(&count);
         stat.append(&spacer());
         if self.pick.is_none() {
-            stat.append(&label(&trn("version", env!("CARGO_PKG_VERSION"))));
+            stat.append(&label(&trn("version", crate::version())));
             let w = Rc::downgrade(self);
             on_click(&news, 1, move |_, _, _, _| if let (Some(w), Some(v)) = (w.upgrade(), crate::news::known()) { crate::news::show(&w, &v) });
             stat.append(&news);

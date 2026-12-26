@@ -62,7 +62,7 @@ pub fn windows() -> Vec<Rc<window::Win>> {
 
 fn main() -> glib::ExitCode {
     if std::env::args().any(|a| a == "--version") {
-        println!("klasor {}", env!("CARGO_PKG_VERSION"));
+        println!("klasor {}", version());
         return glib::ExitCode::SUCCESS;
     }
     glib::set_application_name("Klasor");
@@ -156,6 +156,12 @@ fn show(app: &gtk::Application, v: Vec<(gio::File, Look)>) {
         tour::offer(&w);
     }
     servers.iter().for_each(|u| server::open(&w, u, None));
+}
+
+/// The number of this version. Everything before 1.0 is a beta, and says so.
+pub fn version() -> String {
+    let n = env!("CARGO_PKG_VERSION");
+    if n.starts_with("0.") { format!("{n} {}", i18n::tr("beta")) } else { n.into() }
 }
 
 #[cfg(test)]

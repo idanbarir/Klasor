@@ -1417,7 +1417,7 @@ impl Set {
         v.set_valign(gtk::Align::Center);
         v.append(&css(label("Klasor"), "title"));
         // can be marked and copied, for reporting a problem
-        let n = label(&trn("ab_version", env!("CARGO_PKG_VERSION")));
+        let n = label(&trn("ab_version", crate::version()));
         n.set_selectable(true);
         n.set_focusable(false);
         v.append(&n);
