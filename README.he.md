@@ -50,7 +50,7 @@
 
 ## תמיכה בפיתוח
 
-Klasor חינמי, וכך יישאר. אם הוא מועיל לך, אפשר לתמוך בפיתוח דרך [GitHub Sponsors](https://github.com/sponsors/idanbarir).
+Klasor חינמי, וכך יישאר. אם הוא מועיל לך, אפשר לתמוך בפיתוח דרך [GitHub Sponsors](https://github.com/sponsors/idanbarir), או בביטקוין דרך Lightning, לכתובת `quickproof974@walletofsatoshi.com` ([קוד QR](data/lightning.svg)).
 
 ## רישיון
 

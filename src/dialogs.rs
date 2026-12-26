@@ -1104,9 +1104,27 @@ fn access(w: &Rc<Win>, p: std::path::PathBuf, mode: u32, is_dir: bool) {
 
 const TRANSLATE: &str = "/blob/main/docs/translating.md";
 const SPONSOR: &str = "https://github.com/sponsors/idanbarir";
+/// Where donations in Bitcoin go. data/lightning.svg is the same address as a QR code.
+const LIGHTNING: &str = "quickproof974@walletofsatoshi.com";
 const SECTIONS: &[&str] = &["s_look", "s_files", "s_mouse", "s_menu", "s_own", "s_tags", "s_side", "s_apps", "s_guide", "s_keys", "s_about"];
 /// Actions of the right-click menu that can be switched off.
 pub const MENU: &[&str] = &["look", "run", "open_with", "open_tab", "open_side", "space", "terminal", "move_to", "copy_to", "extract", "compress", "lock_up", "vl_new", "tag", "pin", "copy_path", "delete_perm", "properties"];
+
+/// The address for donations in Bitcoin, and its code to scan.
+fn lightning(on: &gtk::Window) {
+    let d = Dialog::new(on, tr("ab_bitcoin"), 380);
+    d.body.append(&crate::icons::lightning(222, on.scale_factor()));
+    let a = css(label(LIGHTNING), "bold");
+    a.set_selectable(true);
+    a.set_focusable(false);
+    a.set_halign(gtk::Align::Center);
+    d.body.append(&a);
+    d.body.append(&css(wrap_label(tr("ab_bitcoin_note")), "dim"));
+    let w = d.window.clone();
+    d.go(tr("ab_bitcoin_copy"), move || w.clipboard().set_text(LIGHTNING));
+    d.button(tr("close"), "", || {});
+    d.window.present();
+}
 
 struct Set {
     w: Rc<Win>,
@@ -1415,13 +1433,18 @@ impl Set {
             r.append(&self.web(icon, t, path));
         }
         self.body.append(&r);
+        let r = css(hbox(8), "bt");
+        r.set_margin_top(8);
+        r.append(&self.web("github", "s_translate", TRANSLATE));
+        self.body.append(&r);
         let l = css(wrap_label(tr("ab_support_note")), "dim");
         l.set_margin_top(14);
         self.body.append(&l);
         let r = css(hbox(8), "bt");
         r.set_margin_top(6);
         r.append(&self.web("heart", "ab_support", SPONSOR));
-        r.append(&self.web("github", "s_translate", TRANSLATE));
+        let on = self.window.clone();
+        r.append(&button("bolt", Some(tr("ab_bitcoin")), "", move || lightning(&on)));
         self.body.append(&r);
         let on = config::get(|c| c.news);
         let gap = vbox(0);

@@ -845,5 +845,8 @@
  "to_undo": "Almost everything can be undone, and here you see what will be taken back. Deleted files wait in the trash.",
  "to_settings": "Colors, text size, the right-click menu and more. The guide and all the shortcuts are here too, or press F1. A right-click on a file shows what else can be done with it.",
  "ab_support": "Support Klasor",
- "ab_support_note": "Klasor is free. If it is useful to you, you can support its development."
+ "ab_support_note": "Klasor is free. If it is useful to you, you can support its development.",
+ "ab_bitcoin": "Donate in Bitcoin",
+ "ab_bitcoin_note": "Scan with a Bitcoin wallet that supports Lightning, or copy the address into it.",
+ "ab_bitcoin_copy": "Copy address"
 }

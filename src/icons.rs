@@ -64,6 +64,7 @@ fn line(name: &str) -> &'static str {
         "drop" => "M12 4c3.200 4 5 6.600 5 9.200a5 5 0 0 1-10 0C7 10.600 8.800 8 12 4z",
         "cloud" => "M7 18a4 4 0 0 1-.5-8A6 6 0 0 1 18 9.500a4.300 4.300 0 0 1-.5 8.500z",
         "star" => "M12 4l2.400 5.200 5.600.6-4.200 3.800 1.200 5.600-5-2.900-5 2.900 1.200-5.600L4 9.800l5.600-.6z",
+        "bolt" => "M13.500 3 5 14h6.500l-1 7L19 10h-6.500z",
         "heart" => "M12 19.500C6 15.500 4 12.500 4 9.500A4 4 0 0 1 12 8a4 4 0 0 1 8 1.500c0 3-2 6-8 10z",
         "book" => "M12 6c-2-1.500-5-2-8-1.500v13c3-.5 6 0 8 1.500 2-1.500 5-2 8-1.500v-13C17 4 14 4.500 12 6zM12 6v13",
         "brief" => "M4 8h16v11H4zM9 8V5h6v3M4 13h16",
@@ -126,6 +127,23 @@ pub fn logo(size: i32, scale: i32) -> gtk::Image {
         fill(cr, "M27 41h68a5 5 0 0 1 5 5v40H22V46a5 5 0 0 1 5-5z", rgb(0xfffaf0));
         fade("M35.500 53H114a9 9 0 0 1 8.700 11.300l-10.300 37.800A12 12 0 0 1 100.800 111H15.500a8 8 0 0 1-7.700-10.100l10.900-35A17.500 17.500 0 0 1 35.500 53z", (8., 53., 123., 111.), &[(0., 0x7fb2ff), (0.5, 0x6a7cf0), (1., 0x8a4fd0)]);
         fill(cr, "M83 53h26L98 93.500 87.700 82.500 72 93.500z", rgb(0xffc93c));
+    });
+    let i = gtk::Image::from_paintable(t.as_ref());
+    i.set_pixel_size(size);
+    i
+}
+/// The QR code for donations, from the file that the project's page shows too.
+pub fn lightning(size: i32, scale: i32) -> gtk::Image {
+    let svg = include_str!("../data/lightning.svg");
+    let part = |a: &str, z: &str| svg.split_once(a).and_then(|s| s.1.split_once(z)).map_or("", |s| s.0);
+    let (across, d) = (part("viewBox=\"0 0 ", " ").parse().unwrap_or(1.), part("<path d=\"", "\""));
+    let t = surface(size as f64, size as f64, scale as f64, |cr| {
+        // dark on light in every look, or phones may not read it
+        cr.set_source_rgb(1., 1., 1.);
+        let _ = cr.paint();
+        cr.set_antialias(cairo::Antialias::None);
+        cr.scale(size as f64 / across, size as f64 / across);
+        fill(cr, d, [0.; 3]);
     });
     let i = gtk::Image::from_paintable(t.as_ref());
     i.set_pixel_size(size);

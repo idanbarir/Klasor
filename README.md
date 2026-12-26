@@ -69,7 +69,7 @@ You do not need to know programming. [How to translate Klasor](docs/translating.
 
 ## Support
 
-Klasor is free, and stays free. If it is useful to you, you can support its development through [GitHub Sponsors](https://github.com/sponsors/idanbarir).
+Klasor is free, and stays free. If it is useful to you, you can support its development through [GitHub Sponsors](https://github.com/sponsors/idanbarir), or in Bitcoin over Lightning: `quickproof974@walletofsatoshi.com` ([QR code](data/lightning.svg)).
 
 ## License
 
