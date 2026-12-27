@@ -332,6 +332,7 @@
     "extract_btn": "Extract here",
     "s_archives": "Opening a compressed file (ZIP, 7Z, RAR…)",
     "s_ar_extract": "Extracts it and opens the folder",
+    "s_ar_unpack": "Extracts it and stays in this folder",
     "s_ar_look": "Looks inside, without extracting",
     "s_ar_app": "Uses its own app",
     "ar_look": "Look inside",

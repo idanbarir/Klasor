@@ -42,7 +42,7 @@
 
 ## Archives
 
-ZIP, 7Z, RAR, TAR (gz, xz, zst, bz2), CAB and ISO files are extracted into a new folder on double-click, or can be looked into like folders, read-only (right-click, *Look inside*; Settings has a switch for what double-click does). Files in them open in their usual app, and can be extracted one by one or all together. New archives: ZIP (with an optional AES-256 password), 7Z, TAR.GZ, TAR.XZ and TAR.ZST. Nothing in an archive is ever written outside the folder it is extracted to. Needs `libarchive` (and `libarchive-dev` for building).
+ZIP, 7Z, RAR, TAR (gz, xz, zst, bz2), CAB and ISO files are extracted into a new folder on double-click, or can be looked into like folders, read-only (right-click, *Look inside*; Settings has a switch for what double-click does: extract and go into the folder, only extract, look inside, or open in another app). Files in them open in their usual app, and can be extracted one by one or all together. New archives: ZIP (with an optional AES-256 password), 7Z, TAR.GZ, TAR.XZ and TAR.ZST. Nothing in an archive is ever written outside the folder it is extracted to. Needs `libarchive` (and `libarchive-dev` for building).
 
 ## Formatting a drive
 

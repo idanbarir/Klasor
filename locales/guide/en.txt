@@ -50,7 +50,7 @@ Press Ctrl+G to tag the marked files. Press a tag in the sidebar to see everythi
 Files can also be dragged onto a tag. A tag stays on a file that is moved or renamed, and taking it off changes nothing in the file itself.
 
 # Archives, passwords and vaults
-A double click extracts an archive into a new folder. Look inside, in the right-click menu, shows it without extracting. Compress makes a new one.
+A double click extracts an archive into a new folder. Settings can keep you in the folder you are in. Look inside, in the right-click menu, shows it without extracting. Compress makes a new one.
 
 Lock with a password makes an encrypted ZIP, for sending files. A vault is a folder that is always encrypted on the disk and opens with a password. A forgotten password cannot be recovered.
 

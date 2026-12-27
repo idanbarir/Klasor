@@ -13,6 +13,7 @@ use gtk::{gdk, gio, glib};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -68,6 +69,15 @@ pub struct Tab {
     after: RefCell<Option<(Vec<PathBuf>, bool)>>,
     /// ... but not if something else was marked meanwhile.
     pub shy: Cell<bool>,
+    /// ... and only if they are in sight. The list does not go to them.
+    calm: Cell<bool>,
+    /// Files that Klasor itself takes away now. Then the one after them is
+    /// marked, which is where the work goes on.
+    pub leaving: RefCell<HashSet<PathBuf>>,
+    /// What the list shows: the folder, what was searched and the order.
+    shown: RefCell<Option<(PathBuf, String, View)>>,
+    /// Counts the times the list was sent to another place.
+    moved: Cell<u32>,
     /// The field in which a name is being changed. Until it is gone the list
     /// stays as it is, or a file that arrives would take away what was typed.
     naming: RefCell<Option<glib::WeakRef<gtk::Entry>>>,
@@ -160,18 +170,83 @@ pub fn icon_px(v: &View) -> i32 {
     if v.view == "icons" { v.zoom } else { (v.zoom as f64 * 0.4 + 2.).round() as i32 }
 }
 
-/// Replaces only the part of the list that differs. Says if there was any.
-pub fn renew(store: &gio::ListStore, l: &[Entry]) -> bool {
-    let n = store.n_items() as usize;
-    let same = |i: usize, e: &Entry| store.item(i as u32).is_some_and(|o| o.downcast_ref::<glib::BoxedAnyObject>().unwrap().borrow::<Entry>().same(e));
-    let pre = l.iter().take(n).enumerate().take_while(|(i, e)| same(*i, e)).count();
-    let post = l[pre..].iter().rev().take(n - pre).enumerate().take_while(|(i, e)| same(n - 1 - i, e)).count();
-    if pre + post == n && n == l.len() {
-        return false;
+/// What turns one list into the other: where in the old one, how many go, and
+/// which of the new ones come there. What stays the same is not touched.
+fn changes(old: &[Entry], new: &[Entry]) -> Vec<(usize, usize, Range<usize>)> {
+    let place = |l: &[Entry]| -> HashMap<PathBuf, usize> { l.iter().enumerate().map(|(i, e)| (e.path.clone(), i)).collect() };
+    let (mut before, mut after) = (place(old), place(new));
+    let (mut i, mut j) = (0, 0);
+    let mut v: Vec<(usize, usize, Range<usize>)> = vec![];
+    let mut open = false;
+    while i < old.len() || j < new.len() {
+        if let (Some(a), Some(b)) = (old.get(i), new.get(j)) {
+            if a.same(b) {
+                (i, j, open) = (i + 1, j + 1, false);
+                continue;
+            }
+        }
+        if !open {
+            v.push((i, 0, j..j));
+            open = true;
+        }
+        let run = v.last_mut().unwrap();
+        // where each of the two is in the other list, if it is still to come
+        let (to, from) = (old.get(i).and_then(|e| after.get(&e.path).copied()), new.get(j).and_then(|e| before.get(&e.path).copied()));
+        let (gone, came) = match (to, from) {
+            // one that went away, or that comes only much later
+            _ if i < old.len() && to.is_none() => (true, false),
+            _ if j < new.len() && from.is_none() => (false, true),
+            (Some(t), Some(f)) if t == j && f == i => (true, true),
+            (Some(t), Some(f)) => if t - j >= f - i { (true, false) } else { (false, true) },
+            _ => (i < old.len(), j < new.len()),
+        };
+        if gone {
+            before.remove(&old[i].path);
+            run.1 += 1;
+            i += 1;
+        }
+        if came {
+            after.remove(&new[j].path);
+            run.2.end += 1;
+            j += 1;
+        }
     }
-    let new: Vec<_> = l[pre..l.len() - post].iter().map(|e| glib::BoxedAnyObject::new(e.clone())).collect();
-    store.splice(pre as u32, (n - pre - post) as u32, &new);
-    true
+    v
+}
+/// Replaces only what differs, so that the rest keeps its place on the
+/// screen. Says if there was any.
+pub fn renew(store: &gio::ListStore, l: &[Entry]) -> bool {
+    let old: Vec<Entry> = (0..store.n_items()).filter_map(|i| store.item(i)).map(|o| entry(&o)).collect();
+    let mut v = changes(&old, l);
+    // when next to everything is new, it is quicker in one go
+    if let (true, Some(a), Some(z)) = (v.len() > 200, v.first().cloned(), v.last().cloned()) {
+        v = vec![(a.0, z.0 + z.1 - a.0, a.2.start..z.2.end)];
+    }
+    // from the end, so that the places before stay right
+    for (at, gone, come) in v.iter().rev() {
+        let new: Vec<_> = l[come.clone()].iter().map(|e| glib::BoxedAnyObject::new(e.clone())).collect();
+        store.splice(*at as u32, *gone as u32, &new);
+    }
+    !v.is_empty()
+}
+
+/// Which file takes over when those that were marked are gone: the one after
+/// the last of them, or else the one before.
+fn neighbor(before: &[PathBuf], gone: &HashSet<PathBuf>, now: impl Fn(&PathBuf) -> Option<usize>) -> Option<usize> {
+    let last = before.iter().rposition(|p| gone.contains(p))?;
+    before[last..].iter().find_map(&now).or_else(|| before[..last].iter().rev().find_map(&now))
+}
+/// How far down the list is when what was at the top of the window is there
+/// again. In a grid, where rows hold several files, that is where it was.
+fn place_after(before: &[PathBuf], y: f64, tall: f64, now: impl Fn(&PathBuf) -> Option<usize>) -> f64 {
+    let row = tall / before.len().max(1) as f64;
+    // several files in a row make it seem lower than any row is
+    if row < 18. {
+        return y;
+    }
+    let top = (y / row) as usize;
+    let Some((i, n)) = before.iter().enumerate().skip(top).find_map(|(i, p)| Some((i, now(p)?))) else { return y };
+    (y + (n as f64 - i as f64) * row).max(0.)
 }
 
 /// The box of a cell that has the name in it, beside the icon.
@@ -283,6 +358,10 @@ impl Tab {
             wired: RefCell::default(),
             after: RefCell::default(),
             shy: Cell::new(false),
+            calm: Cell::new(false),
+            leaving: RefCell::default(),
+            shown: RefCell::default(),
+            moved: Cell::new(0),
             naming: RefCell::default(),
             late: Cell::new(false),
             slow: Cell::new(0),
@@ -384,6 +463,8 @@ impl Tab {
                         return;
                     }
                     let (v, s) = match l {
+                        // names alone are for a folder that is not on the screen yet
+                        Loaded::Names(_) if tab.have.borrow().as_ref() == Some(&d) => continue,
                         Loaded::Names(v) => (v, State::Loading),
                         Loaded::Full(v) => (v, State::Ready),
                         Loaded::Denied => (vec![], State::Denied),
@@ -512,11 +593,28 @@ impl Tab {
         if !self.inside() {
             self.seek_note.set_text(&if near > 0 { count("near1", "nears", near) } else { String::new() });
         }
+        let now = Some((self.dir(), self.query.borrow().clone(), v.clone()));
+        let again = self.shown.replace(now.clone()) == now;
         let keep: HashSet<PathBuf> = self.selected().into_iter().map(|e| e.path).collect();
-        if renew(&self.store, &l) && !keep.is_empty() {
-            let (s, m) = (gtk::Bitset::new_empty(), gtk::Bitset::new_range(0, l.len() as u32));
-            l.iter().enumerate().filter(|(_, e)| keep.contains(&e.path)).for_each(|(i, _)| { s.add(i as u32); });
-            self.sel.set_selection(&s, &m);
+        let before: Vec<PathBuf> = if again { (0..self.len()).filter_map(|i| self.item(i)).map(|e| e.path).collect() } else { vec![] };
+        let (typing, a) = (self.has_focus(), self.scroll.vadjustment());
+        let (y, tall) = (a.value(), a.upper());
+        if renew(&self.store, &l) {
+            let at: HashMap<&PathBuf, usize> = l.iter().enumerate().map(|(i, e)| (&e.path, i)).collect();
+            if !keep.is_empty() {
+                let (s, m) = (gtk::Bitset::new_empty(), gtk::Bitset::new_range(0, l.len() as u32));
+                keep.iter().filter_map(|p| at.get(p)).for_each(|i| { s.add(*i as u32); });
+                self.sel.set_selection(&s, &m);
+                if s.is_empty() && again {
+                    let ours = keep.iter().all(|p| self.leaving.borrow().contains(p));
+                    if let Some(i) = neighbor(&before, &keep, |p| at.get(p).copied()) {
+                        self.stand_on(i as u32, ours, typing);
+                    }
+                }
+            }
+            if again {
+                self.stay(place_after(&before, y, tall, |p| at.get(p).copied()));
+            }
         }
         if let Some(s) = self.strip() {
             s.show();
@@ -524,6 +622,32 @@ impl Tab {
         }
         self.message(l.is_empty());
         w.tab_changed(self);
+    }
+    fn has_focus(&self) -> bool {
+        self.scroll.root().and_then(|r| r.focus()).is_some_and(|f| f.is_ancestor(&self.scroll))
+    }
+    /// Puts the keyboard on this file, and marks it if asked to, without
+    /// scrolling there.
+    fn stand_on(&self, i: u32, mark: bool, focus: bool) {
+        let mut f = gtk::ListScrollFlags::NONE;
+        f.set(gtk::ListScrollFlags::SELECT, mark);
+        f.set(gtk::ListScrollFlags::FOCUS, focus && !self.aside.get());
+        let how = gtk::ScrollInfo::new();
+        how.set_enable_vertical(false);
+        how.set_enable_horizontal(false);
+        self.scroll_to(i, f, Some(how));
+    }
+    /// Takes the list back if it jumped when some of it was replaced. GTK
+    /// goes to the beginning when the file that had the keyboard is gone.
+    fn stay(self: &Rc<Self>, y: f64) {
+        let (t, n) = (Rc::downgrade(self), self.moved.get());
+        glib::idle_add_local_once(move || {
+            let Some(t) = t.upgrade().filter(|t| t.moved.get() == n) else { return };
+            let a = t.scroll.vadjustment();
+            if (a.value() - y).abs() > a.page_size() / 4. {
+                a.set_value(y);
+            }
+        });
     }
     fn naming(&self) -> bool {
         self.naming.borrow().as_ref().and_then(|f| f.upgrade()).is_some_and(|f| f.root().is_some())
@@ -591,7 +715,13 @@ impl Tab {
     /// Marks these files when they show up.
     pub fn expect(&self, p: Vec<PathBuf>, rename: bool) {
         self.shy.set(false);
+        self.calm.set(false);
         self.after.replace(Some((p, rename)));
+    }
+    /// The same, but the list stays where it is.
+    pub fn expect_near(&self, p: Vec<PathBuf>) {
+        self.expect(p, false);
+        self.calm.set(true);
     }
     fn settle(self: &Rc<Self>, w: &Rc<Win>) {
         if self.naming() {
@@ -607,10 +737,22 @@ impl Tab {
         let want: HashSet<&PathBuf> = p.iter().collect();
         let hits: Vec<u32> = (0..self.len()).filter(|i| self.item(*i).is_some_and(|e| want.contains(&e.path))).collect();
         let Some(first) = hits.first().copied() else { return };
+        let mark = move |t: &Self| {
+            let (s, m) = (gtk::Bitset::new_empty(), gtk::Bitset::new_range(0, t.len()));
+            hits.iter().for_each(|i| { s.add(*i); });
+            t.sel.set_selection(&s, &m);
+        };
+        if self.calm.take() {
+            let (t, n) = (self.clone(), self.len());
+            // what is marked out of sight could be deleted unseen
+            glib::timeout_add_local_once(std::time::Duration::from_millis(80), move || if t.len() == n && t.in_sight(first) {
+                t.stand_on(first, true, t.has_focus());
+                mark(&t);
+            });
+            return;
+        }
         self.go_to(first);
-        let (s, m) = (gtk::Bitset::new_empty(), gtk::Bitset::new_range(0, self.len()));
-        hits.iter().for_each(|i| { s.add(*i); });
-        self.sel.set_selection(&s, &m);
+        mark(self);
         if rename {
             let (t, w) = (self.clone(), w.clone());
             // once the row has its place on the screen
@@ -720,13 +862,24 @@ impl Tab {
     pub fn go_to(&self, i: u32) {
         // the side that is not in use does not take the keyboard
         let f = if self.aside.get() { gtk::ListScrollFlags::SELECT } else { gtk::ListScrollFlags::SELECT | gtk::ListScrollFlags::FOCUS };
+        self.moved.set(self.moved.get() + 1);
+        self.scroll_to(i, f, None);
+    }
+    /// Can this file be seen now?
+    fn in_sight(&self, i: u32) -> bool {
+        self.cells.borrow().iter().any(|c| {
+            let (Some(l), Some(b)) = (c.0.upgrade(), c.1.upgrade()) else { return false };
+            l.item().is_some() && l.position() == i && b.is_mapped() && b.compute_bounds(&self.scroll).is_some_and(|r| r.y() + r.height() > 0. && r.y() < self.scroll.height() as f32)
+        })
+    }
+    fn scroll_to(&self, i: u32, f: gtk::ListScrollFlags, how: Option<gtk::ScrollInfo>) {
         let c = self.scroll.child();
         if let Some(v) = c.and_downcast_ref::<gtk::ColumnView>() {
-            v.scroll_to(i, None, f, None);
+            v.scroll_to(i, None, f, how);
         } else if let Some(v) = c.and_downcast_ref::<gtk::GridView>() {
-            v.scroll_to(i, f, None);
+            v.scroll_to(i, f, how);
         } else if let Some(v) = c.and_downcast_ref::<gtk::ListView>() {
-            v.scroll_to(i, f, None);
+            v.scroll_to(i, f, how);
         }
     }
     /// Jumps to the next name starting with the letters typed so far.
@@ -1409,5 +1562,53 @@ mod tests {
             assert!(all.windows(2).all(|w| w[0] <= w[1]), "{v} never jumps back");
             assert!(*all.first().unwrap() >= 80 && *all.last().unwrap() <= 180 && all.iter().all(|x| (80..=180).contains(x) && x % 5 == 0));
         }
+    }
+    fn list(v: &[(u32, u64)]) -> Vec<Entry> {
+        v.iter().map(|(n, size)| Entry { size: *size, ..Entry::new(format!("/none/{n}").into()) }).collect()
+    }
+    fn apply(old: &[Entry], new: &[Entry]) -> Vec<(PathBuf, u64)> {
+        let mut l = old.to_vec();
+        for (at, gone, come) in changes(old, new).into_iter().rev() {
+            l.splice(at..at + gone, new[come].to_vec());
+        }
+        l.into_iter().map(|e| (e.path, e.size)).collect()
+    }
+    #[test]
+    fn only_what_differs_is_replaced() {
+        let old = list(&(0..100).map(|n| (n, 0)).collect::<Vec<_>>());
+        // two folders at the top were read, a file far below is gone
+        let new = list(&(0..100).filter(|n| *n != 80).map(|n| (n, (n < 2) as u64)).collect::<Vec<_>>());
+        assert_eq!(changes(&old, &new), [(0, 2, 0..2), (80, 1, 80..80)]);
+        // a new name takes a file to another place
+        let new = list(&(0..100).filter(|n| *n != 80).chain([80]).map(|n| (n, 0)).collect::<Vec<_>>());
+        assert_eq!(changes(&old, &new), [(80, 1, 80..80), (100, 0, 99..100)]);
+        assert!(changes(&old, &old).is_empty());
+        // whatever happens, the result is the new list
+        let x = Cell::new(7u32);
+        let next = |n| { x.set(x.get().wrapping_mul(1103515245).wrapping_add(12345)); (x.get() >> 16) % n };
+        let some = || {
+            let mut v: Vec<(u32, u64)> = (0..14).filter(|_| next(4) > 0).map(|n| (n, next(3) as u64 / 2)).collect();
+            let n = v.len() as u32;
+            (0..next(4)).for_each(|_| if n > 1 { v.swap(next(n) as usize, next(n) as usize) });
+            list(&v)
+        };
+        for _ in 0..400 {
+            let (a, b) = (some(), some());
+            assert_eq!(apply(&a, &b), b.into_iter().map(|e| (e.path, e.size)).collect::<Vec<_>>());
+        }
+    }
+    #[test]
+    fn the_next_file_takes_over_and_the_list_stays() {
+        let v: Vec<PathBuf> = (0..100).map(|n| format!("{n:02}").into()).collect();
+        let without = |gone: &[usize]| {
+            let left: Vec<&PathBuf> = v.iter().enumerate().filter(|(i, _)| !gone.contains(i)).map(|x| x.1).collect();
+            let at = |p: &PathBuf| left.iter().position(|x| *x == p);
+            (neighbor(&v, &gone.iter().map(|i| v[*i].clone()).collect(), at).map(|i| left[i].to_str().unwrap().to_string()), place_after(&v, 1500., 3000., at))
+        };
+        assert_eq!(without(&[60]), (Some("61".into()), 1500.));
+        assert_eq!(without(&[60, 62]), (Some("63".into()), 1500.));
+        assert_eq!(without(&[98, 99]), (Some("97".into()), 1500.));
+        assert_eq!(without(&[0, 1]), (Some("02".into()), 1440.), "what went above moves it up");
+        assert_eq!(without(&(0..100).collect::<Vec<_>>()).0, None);
     }
 }

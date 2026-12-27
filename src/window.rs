@@ -1097,6 +1097,16 @@ impl Win {
             t.expect(p.clone(), false);
         }
     }
+    /// The same, but the lists stay where they are.
+    pub fn select_near(self: &Rc<Self>, dir: &Path, p: Vec<PathBuf>) {
+        for t in self.all().iter().filter(|t| t.dir() == dir && t.query.borrow().is_empty()) {
+            t.expect_near(p.clone());
+        }
+    }
+    /// These are about to be deleted or moved away by Klasor.
+    pub fn leaving(self: &Rc<Self>, p: &[PathBuf]) {
+        self.all().iter().for_each(|t| { t.leaving.replace(p.iter().cloned().collect()); });
+    }
     pub fn start_rename(self: &Rc<Self>, p: PathBuf) {
         let t = self.tab();
         if !t.query.borrow().is_empty() {
@@ -1722,7 +1732,7 @@ impl Win {
             match config::get(|c| c.archives.clone()).as_str() {
                 "look" => return self.go_on(&e.path),
                 "app" => {}
-                _ => return work::extract_open(self, e.path.clone()),
+                how => return work::extract_open(self, e.path.clone(), how != "unpack"),
             }
         }
         if e.ext() == "appimage" && !system::is_far(&e.path) {

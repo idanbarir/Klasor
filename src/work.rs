@@ -389,21 +389,26 @@ pub fn extract_here(w: &Rc<Win>, a: Vec<PathBuf>) {
         // from inside the archive, out to where its contents are now
         if w.in_archive() {
             w.go_to_file(&new[0]);
+            return w.select_in(&dir, new);
         }
-        w.select_in(&dir, new);
+        w.select_near(&dir, new);
     }));
 }
-/// Extracts beside the archive and goes into the new folder.
-pub fn extract_open(w: &Rc<Win>, a: PathBuf) {
+/// Extracts beside the archive, and goes into the new folder if asked to.
+pub fn extract_open(w: &Rc<Win>, a: PathBuf, enter: bool) {
     let from = w.dir();
     take_out(w, vec![(a, vec![])], To::Beside, None, Rc::new(move |w, new| {
-        w.toast_undo(tr("done_unpack"));
         let dir = new[0].parent().unwrap().to_path_buf();
+        if let (false, [one]) = (enter, &new[..]) {
+            w.toast_undo(&trn("done_unpack_to", format::isolate(&short(one))));
+        } else {
+            w.toast_undo(tr("done_unpack"));
+        }
         // whoever has moved on during a long one is left where they are
-        if new.len() == 1 && new[0].is_dir() && w.dir() == from {
+        if enter && new.len() == 1 && new[0].is_dir() && w.dir() == from {
             w.go(&new[0]);
         } else {
-            w.select_in(&dir, new);
+            w.select_near(&dir, new);
         }
     }));
 }
@@ -456,7 +461,7 @@ pub fn compress(w: &Rc<Win>, p: Vec<PathBuf>, name: String, kind: pack::Kind, pw
     }, move |w, r| {
         if let [Step::Made { path }] = &r.steps[..] {
             w.toast_undo(&trn("done_pack", format::isolate(&short(path))));
-            w.select_in(&d2, vec![path.clone()]);
+            w.select_near(&d2, vec![path.clone()]);
         }
         remember(r.steps);
         complain(w, &r.bad);
@@ -501,7 +506,7 @@ pub fn lock_up(w: &Rc<Win>, p: Vec<PathBuf>, name: String, pw: String, drop: boo
         }, move |w, r| {
             if let Some(Step::Made { path }) = r.steps.first() {
                 w.toast_undo(&trn("lz_done", format::isolate(&short(path))));
-                w.select_in(&d2, vec![path.clone()]);
+                w.select_near(&d2, vec![path.clone()]);
             }
             remember(r.steps);
             or_for_good(w, r.bad);
@@ -577,6 +582,7 @@ pub fn trash(w: &Rc<Win>, p: Vec<PathBuf>) {
     });
 }
 fn trash_now(w: &Rc<Win>, p: Vec<PathBuf>) {
+    w.leaving(&p);
     let name = say(&p);
     run(w, tr("work_other").into(), |_| 0, move |o, j, _| {
         let mut r = Report::default();
@@ -650,6 +656,7 @@ fn confirmed_delete(w: &Rc<Win>, p: Vec<PathBuf>) {
     e.grab_focus();
 }
 fn delete_now(w: &Rc<Win>, p: Vec<PathBuf>) {
+    w.leaving(&p);
     run(w, trn("work_delete", say(&p)), |_| 0, move |o, j, _| {
         let mut r = Report::default();
         for x in p {
@@ -822,6 +829,9 @@ fn merge_go(w: &Rc<Win>, src: &[PathBuf], dir: &Path, copy: bool, m: &diff::Merg
     let times = if !copy && config::get(|c| c.check_moves) { 2 } else { 1 };
     let (a2, src, dir, to) = (all.clone(), src.to_vec(), dir.to_path_buf(), dir.to_path_buf());
     let names = src.iter().filter_map(|p| Ops::user().landing(p, &to)).collect::<Vec<_>>();
+    if !copy {
+        w.leaving(&src);
+    }
     run(w, title, move |stop| {
         a2.iter().filter(|x| copy || !ops::same_drive(&x.0, &x.1)).map(|x| ops::weigh(&x.0, stop)).sum::<u64>() * times
     }, move |o, j, total| {
@@ -931,6 +941,9 @@ fn transfer_go(w: &Rc<Win>, src: Vec<PathBuf>, dir: PathBuf, copy: bool, replace
     let title = trn(if copy { "work_copy" } else { "work_move" }, say(&src));
     let (s2, d2) = (src.clone(), dir.clone());
     let to = dir.clone();
+    if !copy {
+        w.leaving(&src);
+    }
     // a moved file is read a second time, and the line shows that too
     let times = if !copy && config::get(|c| c.check_moves) { 2 } else { 1 };
     run(w, title, move |stop| {

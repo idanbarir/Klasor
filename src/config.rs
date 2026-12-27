@@ -167,7 +167,8 @@ pub struct Config {
     pub pick_dir: Option<PathBuf>,
     pub pick_size: (i32, i32),
     pub pick_info: bool,
-    /// What opening an archive does: "extract", "look" inside, or "app".
+    /// What opening an archive does: "extract" and go in, only
+    /// "unpack", "look" inside, or "app".
     pub archives: String,
     /// The kind of archive made last.
     pub pack: String,
