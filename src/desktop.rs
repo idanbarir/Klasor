@@ -41,6 +41,36 @@ fn run(cmd: &[&str]) {
     let _ = gio::Subprocess::newv(&a, gio::SubprocessFlags::STDOUT_SILENCE | gio::SubprocessFlags::STDERR_SILENCE);
 }
 
+// ---- the icon ----
+
+const ICON_MARK: &str = "<!-- Written by Klasor (Settings, icon) -->";
+/// Shows Klasor with another icon. The desktop prefers one in the home folder
+/// to the one of the same name that was installed.
+pub fn icon(v: &str) -> io::Result<()> {
+    icon_at(&glib::user_data_dir().join("icons/hicolor/scalable/apps/io.github.idanbarir.Klasor.svg"), v)
+}
+fn icon_at(p: &Path, v: &str) -> io::Result<()> {
+    let ours = match std::fs::read_to_string(p) {
+        Ok(s) => s.contains(ICON_MARK),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => true,
+        Err(e) => return Err(e),
+    };
+    // one that the user put there stays
+    if !ours {
+        return Err(io::Error::other(p.to_string_lossy()));
+    }
+    match crate::icons::app_svg(v) {
+        Some(s) => put(p, &format!("{s}\n{ICON_MARK}\n"))?,
+        None if p.exists() => std::fs::remove_file(p)?,
+        None => return Ok(()),
+    }
+    // the desktop looks again when the folder of the icons is newer
+    if let Some(d) = p.ancestors().nth(3) {
+        let _ = std::fs::File::open(d).and_then(|f| f.set_modified(std::time::SystemTime::now()));
+    }
+    Ok(())
+}
+
 // ---- folders and "show in folder" ----
 
 fn bus_file() -> PathBuf {
@@ -311,5 +341,25 @@ mod tests {
         take_back(&b).unwrap();
         take_back(&d.path().join("none")).unwrap();
         assert!(!a.exists() && b.exists());
+    }
+    #[test]
+    fn the_icon_and_back() {
+        let d = std::env::temp_dir().join(format!("klasor-icon-{}", std::process::id()));
+        let p = d.join("hicolor/scalable/apps/k.svg");
+        let read = || std::fs::read_to_string(&p).unwrap();
+        icon_at(&p, "").unwrap();
+        assert!(!p.exists(), "the usual icon needs no file");
+        for v in ["gray", "petrol", "blue", "plum", "olive", "#986a44"] {
+            icon_at(&p, v).unwrap();
+            assert!(!read().contains("#6a7cf0") && read().contains("#ffc93c"), "{v}");
+        }
+        icon_at(&p, "light").unwrap();
+        assert!(read().contains("#e4e7ec"));
+        icon_at(&p, "").unwrap();
+        assert!(!p.exists());
+        std::fs::write(&p, "<svg/>").unwrap();
+        assert!(icon_at(&p, "blue").is_err() && icon_at(&p, "").is_err());
+        assert_eq!(read(), "<svg/>", "an icon of the user's own stays");
+        std::fs::remove_dir_all(d).unwrap();
     }
 }

@@ -131,7 +131,10 @@ window.klasor.csd{border-radius:12px;}
 .klasor row:hover{background:@k_hov;}.klasor row:selected{background:@k_sel;color:@k_ink;}
 .klasor button.pickicon{padding:7px;border:1px solid transparent;}
 .klasor button.pickicon:hover{background:@k_hov;}
+.klasor button.appicon{padding:6px;border-radius:12px;border-width:2px;}
 .klasor button.pickicon.on{background:@k_sel;border-color:@k_acc;}
+.klasor button.appicon.ai-light{background:#2b2e33;}
+.klasor button.appicon.ai-dark{background:#e4e7ec;}
 .klasor .cut{opacity:.45;}
 .klasor .bt button.bad{background:@k_bad;color:@k_bg;border-color:@k_bad;}
 .klasor .bt button:disabled{opacity:.4;}

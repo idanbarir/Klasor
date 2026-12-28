@@ -656,6 +656,8 @@ impl Win {
     }
     /// After a change to the sidebar, which tabs take their icons from.
     pub fn side_changed(self: &Rc<Self>) {
+        // a colour that the user mixed has to be in the style
+        restyle();
         sidebar::fill(self);
         self.draw_tabs();
         self.others_side();

@@ -47,6 +47,14 @@ pub fn hex(c: [f64; 3]) -> String {
     let [r, g, b] = c.map(|x| (x * 255.).round() as u8);
     format!("#{r:02x}{g:02x}{b:02x}")
 }
+/// Five steps of a colour that the user chose, for Klasor's icon: a dark
+/// pair and three lighter ones. Very dark and very light ones are evened out.
+pub fn steps(c: &str) -> Option<[u32; 5]> {
+    let (l, c, h) = parts(unhex(Some(c).filter(|c| is_hex(c))?));
+    let l = l.clamp(0.5, 0.75);
+    let n = |l, c| oklch(l, c, h).iter().fold(0, |n, x| n << 8 | (x * 255.).round() as u32);
+    Some([n(l, c), n(l - 0.14, c * 0.9), n(l + 0.19, c * 0.85), n(l + 0.08, c), n(l - 0.06, c)])
+}
 pub fn mark(name: &str, dark: bool) -> Option<[f64; 3]> {
     let h = HUES.iter().find(|x| x.0 == name)?.1;
     Some(if dark { oklch(0.79, 0.12, h) } else { oklch(0.5, 0.15, h) })

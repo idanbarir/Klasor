@@ -11,7 +11,7 @@ In Details, the button over the end of the table chooses which columns are shown
 # Your own sidebar
 Drag a folder into the sidebar to keep it there. New list, at the bottom, makes a heading of your own. Drag a line to move it, and drag a heading to move its whole list.
 
-Right-click a line or a heading to change its name, color and icon. Settings, Sidebar shows or hides every built-in place.
+Right-click a line or a heading to change its name, color and icon. Settings, Sidebar shows or hides every built-in place. The icon of Klasor itself is chosen in Settings, Look and language.
 
 # Searching
 Type in the search field to find names in this folder and everything inside it. Choose Contents, or press Ctrl+Shift+F, to search in the text of PDF files, documents, spreadsheets, slides and e-books.

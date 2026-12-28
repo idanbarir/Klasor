@@ -170,6 +170,9 @@ pub struct Config {
     /// What opening an archive does: "extract" and go in, only
     /// "unpack", "look" inside, or "app".
     pub archives: String,
+    /// The colour of Klasor's own icon: one of the schemes, "#rrggbb",
+    /// "light", "dark", or none for the icon it came with.
+    pub app_icon: String,
     /// The kind of archive made last.
     pub pack: String,
     /// The app that opened folders before Klasor did.
@@ -252,6 +255,7 @@ impl Default for Config {
             pick_size: (1000, 680),
             pick_info: false,
             archives: "extract".into(),
+            app_icon: String::new(),
             pack: "zip".into(),
             files_before: None,
             tabs: vec![],

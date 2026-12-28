@@ -337,10 +337,9 @@ fn context(w: &Rc<Win>, was: &Side, k: usize, at: &gtk::Widget, x: f64, y: f64) 
             w.side_changed()
         }
     };
-    let (a, b, c, i) = (w.clone(), w.clone(), w.clone(), w.clone());
+    let (a, b, c) = (w.clone(), w.clone(), w.clone());
     r.push(item("ren", tr(if head { "rename_list" } else { "rename_side" }), "", move || dialogs::rename_side(&a, k)));
-    r.push(item("drop", tr("color_menu"), "", move || dialogs::color(&b, k)));
-    r.push(item("star", tr("icon_menu"), "", move || dialogs::icon(&i, k)));
+    r.push(item("star", tr("look_menu"), "", move || dialogs::look(&b, k)));
     r.push(item_if(k > 0, "up", tr("move_up"), "", change(|s, k| {
         if s[k].heading.is_some() {
             let to = (0..k).rev().find(|i| s[*i].heading.is_some()).unwrap_or(0);

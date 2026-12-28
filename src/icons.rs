@@ -110,11 +110,54 @@ fn fill(cr: &cairo::Context, d: &str, c: [f64; 3]) {
     let _ = cr.fill();
 }
 
+const APP: &str = include_str!("../data/icons/io.github.idanbarir.Klasor.svg");
+const APP_PLAIN: &str = include_str!("../data/icons/io.github.idanbarir.Klasor-symbolic.svg");
+/// The colours of the folder in Klasor's icon: its back, from and to, and its
+/// front, from, over and to.
+const FIRST: [u32; 5] = [0x4d74d6, 0x5b369f, 0x7fb2ff, 0x6a7cf0, 0x8a4fd0];
+fn shades(v: &str) -> [u32; 5] {
+    match v {
+        "gray" => [0x6f7f96, 0x454f63, 0xb4c0d2, 0x8c9ab1, 0x66738b],
+        "petrol" => [0x1f8890, 0x0f5560, 0x6fcdd0, 0x35a3aa, 0x1c7682],
+        "blue" => [0x2f74cf, 0x1d4596, 0x7cbcff, 0x4590f0, 0x2a62cc],
+        "plum" => [0xa34f8a, 0x662c62, 0xe59fcb, 0xc06fa6, 0x8d4283],
+        "olive" => [0x7f8a35, 0x525c1f, 0xc3cc78, 0x9ba64b, 0x6f7a2d],
+        v => crate::theme::steps(v).unwrap_or(FIRST),
+    }
+}
+fn plain_color(v: &str) -> Option<u32> {
+    match v {
+        "light" => Some(0xe4e7ec),
+        "dark" => Some(0x2b2e33),
+        _ => None,
+    }
+}
+/// The file of Klasor's icon in another colour; none for the usual one.
+pub fn app_svg(v: &str) -> Option<String> {
+    if let Some(c) = plain_color(v) {
+        // as much air around it as the other icons have
+        return Some(APP_PLAIN.replace("#d3dae3", &format!("#{c:06x}")).replace("viewBox=\"0 0 16 16\"", "viewBox=\"-1 -1.5 18 18\"").replace("\"16\"", "\"128\""));
+    }
+    let to = shades(v);
+    (to != FIRST).then(|| FIRST.iter().zip(to).fold(APP.to_string(), |s, (a, b)| s.replace(&format!("#{a:06x}"), &format!("#{b:06x}"))))
+}
 /// Klasor's own icon, the same as in data/icons; drawn here so that it shows
 /// without an SVG loader.
 pub fn logo(size: i32, scale: i32) -> gtk::Image {
+    logo_in("", size, scale)
+}
+/// The same in another colour.
+pub fn logo_in(v: &str, size: i32, scale: i32) -> gtk::Image {
     let t = surface(size as f64, size as f64, scale as f64, |cr| {
+        let shapes = |svg: &'static str| svg.split(" d=\"").skip(1).filter_map(|s| s.split('"').next());
+        if let Some(c) = plain_color(v) {
+            cr.scale(size as f64 / 18., size as f64 / 18.);
+            cr.translate(1., 1.5);
+            cr.set_fill_rule(cairo::FillRule::EvenOdd);
+            return shapes(APP_PLAIN).for_each(|d| fill(cr, d, rgb(c)));
+        }
         cr.scale(size as f64 / 128., size as f64 / 128.);
+        let c = shades(v);
         let fade = |d: &str, (x0, y0, x1, y1): (f64, f64, f64, f64), stops: &[(f64, u32)]| {
             let g = cairo::LinearGradient::new(x0, y0, x1, y1);
             stops.iter().for_each(|(at, c)| { let c = rgb(*c); g.add_color_stop_rgb(*at, c[0], c[1], c[2]) });
@@ -123,10 +166,14 @@ pub fn logo(size: i32, scale: i32) -> gtk::Image {
             let _ = cr.set_source(&g);
             let _ = cr.fill();
         };
-        fade("M5 31a12 12 0 0 1 12-12h25a10 10 0 0 1 7.500 3.400L59 33h39a12 12 0 0 1 12 12v40L30 111H17A12 12 0 0 1 5 99z", (5., 19., 110., 111.), &[(0., 0x4d74d6), (1., 0x5b369f)]);
-        fill(cr, "M27 41h68a5 5 0 0 1 5 5v40H22V46a5 5 0 0 1 5-5z", rgb(0xfffaf0));
-        fade("M35.500 53H114a9 9 0 0 1 8.700 11.300l-10.300 37.800A12 12 0 0 1 100.800 111H15.500a8 8 0 0 1-7.700-10.100l10.900-35A17.500 17.500 0 0 1 35.500 53z", (8., 53., 123., 111.), &[(0., 0x7fb2ff), (0.5, 0x6a7cf0), (1., 0x8a4fd0)]);
-        fill(cr, "M83 53h26L98 93.500 87.700 82.500 72 93.500z", rgb(0xffc93c));
+        for (i, d) in shapes(APP).enumerate() {
+            match i {
+                0 => fade(d, (5., 19., 110., 111.), &[(0., c[0]), (1., c[1])]),
+                1 => fill(cr, d, rgb(0xfffaf0)),
+                2 => fade(d, (8., 53., 123., 111.), &[(0., c[2]), (0.5, c[3]), (1., c[4])]),
+                _ => fill(cr, d, rgb(0xffc93c)),
+            }
+        }
     });
     let i = gtk::Image::from_paintable(t.as_ref());
     i.set_pixel_size(size);

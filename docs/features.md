@@ -36,7 +36,7 @@
 - **Cloud folders** that are connected to the system work like any other, and can have the icon of the service. Files that are only in the cloud are not downloaded by a search or a comparison
 - A short tour on the first start, and a guide in Settings (F1)
 - Interface in English, Hebrew and Arabic, and file names of mixed direction shown correctly
-- Light and dark, five color schemes or one made from any color you pick, date formats, single or double click, and a right-click menu you can trim
+- Light and dark, five color schemes or one made from any color you pick, a choice of colors for the icon of Klasor itself, date formats, single or double click, and a right-click menu you can trim
 - A quiet note in the corner when a newer version is out. For that Klasor asks GitHub once a day which version is the newest, and sends nothing else; a switch in Settings, About turns it off
 - Shortcuts that also work while another keyboard layout is active
 

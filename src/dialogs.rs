@@ -423,36 +423,35 @@ pub fn add_folder(w: &Rc<Win>, k: usize) {
         win.side_changed();
     });
 }
-pub fn color(w: &Rc<Win>, k: usize) {
+/// The icon and the colour of a list or of one folder. Each can be changed
+/// without the other.
+pub fn look(w: &Rc<Win>, k: usize) {
     let s = config::get(|c| c.side[k].clone());
-    let d = Dialog::new(&w.window, tr("color"), 420);
-    d.body.append(&css(name_label(&sidebar::label_of(&s)), "dim"));
-    let pick: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(s.color.clone()));
-    let p = pick.clone();
-    d.body.append(&colors(s.color.clone(), move |c| { p.replace(c); }));
+    let usual = if s.heading.is_some() { "head".into() } else { s.id.clone().unwrap_or_else(|| "folder".into()) };
     let ck = |key: &str, on: bool| {
         let c = gtk::CheckButton::with_label(tr(key));
         c.set_active(on);
         c
     };
     let (a, b) = (ck("color_heading", !s.plain_heading), ck("color_icons", !s.plain_icons));
+    let more = vbox(4);
     if s.heading.is_some() {
-        d.body.append(&a);
-        d.body.append(&b);
+        more.append(&a);
+        more.append(&b);
     }
     let w = w.clone();
-    d.go(tr("ok"), move || {
+    let parent = w.window.clone();
+    pick_look(parent.upcast_ref(), &sidebar::label_of(&s), &usual, s.icon.clone(), true, Some((s.color.clone(), more)), move |i, color| {
         config::set(|c| {
             if let Some(s) = c.side.get_mut(k) {
-                s.color = pick.borrow().clone();
+                s.icon = i;
+                s.color = color;
                 s.plain_heading = !a.is_active();
                 s.plain_icons = !b.is_active();
             }
         });
         w.side_changed();
     });
-    d.cancel();
-    d.window.present();
 }
 
 /// The colours to choose from, and one that the user mixes.
@@ -512,24 +511,15 @@ pub fn colors(now: Option<String>, then: impl Fn(Option<String>) + Clone + 'stat
     row
 }
 
-/// Picks the icon of a list or of one folder.
-pub fn icon(w: &Rc<Win>, k: usize) {
-    let s = config::get(|c| c.side[k].clone());
-    let usual = if s.heading.is_some() { "head".into() } else { s.id.clone().unwrap_or_else(|| "folder".into()) };
-    let a = w.clone();
-    pick_icon(w.window.upcast_ref(), &sidebar::label_of(&s), &usual, s.icon.clone(), true, move |i| {
-        config::set(|c| {
-            if let Some(s) = c.side.get_mut(k) {
-                s.icon = i;
-            }
-        });
-        a.side_changed();
-    });
-}
 /// Lets the user choose among all icons. `usual` is the one for none, and
 /// `folders` offers symbols on a folder too.
 pub fn pick_icon(parent: &gtk::Window, name: &str, usual: &str, now: Option<String>, folders: bool, then: impl Fn(Option<String>) + 'static) {
-    let d = Dialog::new(parent, tr("icon"), 640);
+    pick_look(parent, name, usual, now, folders, None, move |i, _| then(i));
+}
+/// The same, with a colour too if there is one now or could be. What is in
+/// the box stands below the colours.
+fn pick_look(parent: &gtk::Window, name: &str, usual: &str, now: Option<String>, folders: bool, color: Option<(Option<String>, gtk::Box)>, then: impl Fn(Option<String>, Option<String>) + 'static) {
+    let d = Dialog::new(parent, tr(if color.is_some() { "look_title" } else { "icon" }), 640);
     let top = hbox(12);
     // what is chosen now, beside the name it will stand next to
     let shown = vbox(0);
@@ -543,6 +533,7 @@ pub fn pick_icon(parent: &gtk::Window, name: &str, usual: &str, now: Option<Stri
     let pick = Rc::new(Picker {
         usual: usual.into(),
         now: RefCell::new(now.clone()),
+        color: RefCell::new(color.as_ref().and_then(|c| c.0.clone())),
         folder: Cell::new(now.as_deref().is_some_and(|i| i.starts_with("glyph:+"))),
         shown,
         find: gtk::Entry::new(),
@@ -551,6 +542,19 @@ pub fn pick_icon(parent: &gtk::Window, name: &str, usual: &str, now: Option<Stri
         clouds: system::clouds(),
         system: system::icon_names(),
     });
+    let tall = if color.is_some() { 320 } else { 380 };
+    if let Some((c, more)) = color {
+        let p = pick.clone();
+        d.body.append(&colors(c, move |c| {
+            theme::try_color(c.as_deref());
+            p.color.replace(c);
+            let now = p.now.borrow().clone();
+            p.choose(now);
+        }));
+        if more.first_child().is_some() {
+            d.body.append(&more);
+        }
+    }
     pick.find.set_placeholder_text(Some(tr("icon_find")));
     describe(&pick.find, tr("icon_find"));
     let bar = hbox(8);
@@ -586,7 +590,7 @@ pub fn pick_icon(parent: &gtk::Window, name: &str, usual: &str, now: Option<Stri
     d.body.append(&bar);
     let scroll = css(gtk::ScrolledWindow::new(), "framed");
     scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
-    scroll.set_min_content_height(380);
+    scroll.set_min_content_height(tall);
     scroll.set_vexpand(true);
     for f in [gtk::Box::set_margin_top, gtk::Box::set_margin_bottom, gtk::Box::set_margin_start, gtk::Box::set_margin_end] {
         f(&pick.list, 10);
@@ -634,7 +638,7 @@ pub fn pick_icon(parent: &gtk::Window, name: &str, usual: &str, now: Option<Stri
                 chosen = config::keep_icon(&p).map(|p| format!("gicon:{}", p.to_string_lossy())).or(chosen);
             }
         }
-        then(chosen);
+        then(chosen, pick.color.borrow().clone());
     });
     d.cancel();
     d.window.present();
@@ -643,6 +647,7 @@ struct Picker {
     /// The icon it has when none is chosen.
     usual: String,
     now: RefCell<Option<String>>,
+    color: RefCell<Option<String>>,
     /// Symbols are shown on a folder.
     folder: Cell<bool>,
     shown: gtk::Box,
@@ -658,11 +663,11 @@ impl Picker {
             if *x == v { b.add_css_class("on") } else { b.remove_css_class("on") }
         }
         clear(&self.shown);
-        if let Some(i) = v.as_deref().and_then(|v| crate::icons::chosen(v, 32)) {
-            self.shown.append(&i);
-        } else {
-            self.shown.append(&crate::icons::Glyph::sized(&self.usual, 32));
+        let i = v.as_deref().and_then(|v| crate::icons::chosen(v, 32)).unwrap_or_else(|| crate::icons::Glyph::sized(&self.usual, 32).upcast());
+        if let Some(c) = &*self.color.borrow() {
+            i.add_css_class(&theme::hue(c));
         }
+        self.shown.append(&i);
         self.now.replace(v);
     }
     fn on_folder(self: &Rc<Self>, on: bool) {
@@ -1133,6 +1138,9 @@ struct Set {
     nav: gtk::Box,
     body: gtk::Box,
     at: Cell<usize>,
+    /// What the section scrolls in, and the section that is drawn there.
+    view: gtk::Viewport,
+    drawn: Cell<usize>,
 }
 /// Opens at a section, or at the first one.
 pub fn settings(w: &Rc<Win>, at: &str) {
@@ -1151,14 +1159,16 @@ pub fn settings(w: &Rc<Win>, at: &str) {
     }
     let s = gtk::ScrolledWindow::new();
     s.set_hscrollbar_policy(gtk::PolicyType::Never);
-    s.set_child(Some(&body));
+    let view = gtk::Viewport::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
+    view.set_child(Some(&body));
+    s.set_child(Some(&view));
     s.set_hexpand(true);
     let all = hbox(0);
     all.append(&nav);
     all.append(&s);
     window.set_child(Some(&all));
     esc(&window);
-    let s = Rc::new(Set { w: w.clone(), window, title, nav, body, at: Cell::new(SECTIONS.iter().position(|s| *s == at).unwrap_or(0)) });
+    let s = Rc::new(Set { w: w.clone(), window, title, nav, body, at: Cell::new(SECTIONS.iter().position(|s| *s == at).unwrap_or(0)), view, drawn: Cell::new(0) });
     s.draw();
     s.window.present();
     gtk::prelude::GtkWindowExt::set_focus(&s.window, gtk::Widget::NONE);
@@ -1169,6 +1179,13 @@ impl Set {
         self.window.set_title(Some(tr("settings")));
         self.title.set_text(tr("settings"));
         let at = self.focused();
+        // the page stays where it was while its parts are made anew
+        self.view.set_scroll_to_focus(false);
+        if self.drawn.replace(self.at.get()) != self.at.get() {
+            if let Some(a) = self.view.vadjustment() {
+                a.set_value(0.);
+            }
+        }
         clear(&self.nav);
         for (i, k) in SECTIONS.iter().enumerate() {
             let s = self.clone();
@@ -1199,6 +1216,7 @@ impl Set {
         if let Some(at) = at {
             self.refocus(&at);
         }
+        self.view.set_scroll_to_focus(true);
     }
     /// Where the keyboard is: which child of which child, from the window down.
     fn focused(&self) -> Option<Vec<usize>> {
@@ -1368,6 +1386,38 @@ impl Set {
         self.body.append(&row);
         self.own_palette(&c.palette);
         self.seg("s_text", c.text.to_string(), &[("14", tr("s_small")), ("15", tr("s_normal")), ("17", tr("s_large"))], |c, v| c.text = v.parse().unwrap());
+        self.app_icon(&c);
+    }
+    /// Klasor's own icon, as the desktop shows it.
+    fn app_icon(self: &Rc<Self>, c: &config::Config) {
+        self.heading(tr("s_appicon"));
+        let row = hbox(4);
+        let own = [&c.app_icon, &c.palette].into_iter().find(|c| c.starts_with('#')).cloned();
+        let all = std::iter::once(String::new()).chain(theme::PALETTES.iter().map(|p| p.0.to_string())).chain(own).chain(["light".into(), "dark".into()]);
+        for v in all {
+            let tip = match v.as_str() {
+                "" => tr("ai_first"),
+                "light" => tr("ai_light"),
+                "dark" => tr("ai_dark"),
+                x if x.starts_with('#') => tr("own_color"),
+                x => tr(&format!("p_{x}")),
+            };
+            let b = css(gtk::Button::new(), &format!("pickicon appicon ai-{}", if v == "light" || v == "dark" { v.as_str() } else { "any" }));
+            b.set_child(Some(&crate::icons::logo_in(&v, 44, self.window.scale_factor())));
+            b.set_tooltip_text(Some(tip));
+            describe(&b, tip);
+            if c.app_icon == v {
+                b.add_css_class("on");
+            }
+            let s = self.clone();
+            b.connect_clicked(move |_| match crate::desktop::icon(&v) {
+                Ok(()) => s.change(|c| c.app_icon = v.clone()),
+                Err(e) => s.w.toast(&trn("a_failed", e)),
+            });
+            row.append(&b);
+        }
+        self.body.append(&row);
+        self.body.append(&css(wrap_label(tr("s_appicon_note")), "dim small"));
     }
     fn files(self: &Rc<Self>) {
         let c = config::get(|c| c.clone());
